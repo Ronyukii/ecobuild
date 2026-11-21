@@ -1,3 +1,5 @@
+import os
+import hmac
 import sys
 import logging
 import threading
@@ -24,6 +26,7 @@ if sys.platform == 'win32':
 from fastapi.responses import JSONResponse, PlainTextResponse
 from .database import get_db, engine
 from . import models
+from .migrations import run_schema_migrations
 from .scraper import run_global_scraper_pipeline
 from .real_engine import (
     calculate_heuristic_performance,
@@ -37,7 +40,7 @@ from .prompt_parser import parse_user_build_prompt
 from pathlib import Path
 from sqlalchemy import func
 from starlette.requests import Request
-from .evaluate_accuracy import evaluate_and_export_results
+from .evaluate_accuracy import compute_live_evaluation_metrics, evaluate_and_export_results
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -56,7 +59,15 @@ def get_data_dir() -> Path:
     return candidates[0]
 
 DATA_DIR = get_data_dir()
-DEV_SECRET_KEY = "ecobuild-dev-2026"
+
+
+def get_dev_secret_key() -> Optional[str]:
+    """Reads developer dashboard secret from environment configuration without hardcoded fallbacks."""
+    raw = os.getenv("ECOBUILD_DEV_SECRET_KEY") or os.getenv("DEV_SECRET_KEY")
+    if raw is None:
+        return None
+    stripped = raw.strip()
+    return stripped if stripped else None
 
 class SimulationRequest(BaseModel):
     cpu_id: str
@@ -78,88 +89,13 @@ class OptimizeRequest(BaseModel):
     resolution: Optional[str] = "1080p"
     ambient_temp: Optional[float] = 30.0
 
-# Create all tables first if connecting to a fresh database (like Neon or SQLite)
+# Create all tables first if connecting to a fresh database (like Neon or SQLite),
+# then run non-destructive schema migrations to drop legacy spec defaults and enforce FKs.
 try:
     models.Base.metadata.create_all(bind=engine)
-    if engine.dialect.name == "postgresql":
-        with engine.connect() as conn:
-            conn.execute(text("ALTER TABLE scraped_price ADD COLUMN IF NOT EXISTS is_available BOOLEAN DEFAULT TRUE;"))
-            conn.execute(text("ALTER TABLE scraped_price ADD COLUMN IF NOT EXISTS sample_count INT DEFAULT 1;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS chipset_search_term VARCHAR(50);"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS vram_gb INT;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS length_mm INT;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS fan_count INT;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS is_legacy BOOLEAN DEFAULT FALSE;"))
-            conn.execute(text("ALTER TABLE psu ADD COLUMN IF NOT EXISTS form_factor VARCHAR(20) DEFAULT 'ATX';"))
-            conn.execute(text("ALTER TABLE psu ADD COLUMN IF NOT EXISTS length_mm INT DEFAULT 140;"))
-            conn.execute(text('ALTER TABLE "case" ADD COLUMN IF NOT EXISTS supported_psu_form_factors VARCHAR(50) DEFAULT \'ATX\';'))
-            conn.execute(text('ALTER TABLE "case" ADD COLUMN IF NOT EXISTS max_psu_len_mm INT DEFAULT 180;'))
-            conn.execute(text('ALTER TABLE "case" ADD COLUMN IF NOT EXISTS max_gpu_len_mm INT;'))
-            conn.execute(text('ALTER TABLE "case" ADD COLUMN IF NOT EXISTS max_cooler_height_mm INT;'))
-            conn.execute(text('ALTER TABLE "case" ADD COLUMN IF NOT EXISTS max_radiator_mm INT;'))
-            conn.execute(text("ALTER TABLE cooler ADD COLUMN IF NOT EXISTS height_mm INT;"))
-            conn.execute(text("ALTER TABLE cooler ADD COLUMN IF NOT EXISTS type VARCHAR(20);"))
-            conn.execute(text("ALTER TABLE cooler ADD COLUMN IF NOT EXISTS rad_size_mm INT;"))
-            conn.execute(text("ALTER TABLE cooler ADD COLUMN IF NOT EXISTS max_ram_clearance_mm INT DEFAULT 999;"))
-            conn.execute(text("ALTER TABLE ram ADD COLUMN IF NOT EXISTS height_mm INT DEFAULT 34;"))
-            conn.execute(text('ALTER TABLE "case" ADD COLUMN IF NOT EXISTS has_front_usb_c BOOLEAN DEFAULT FALSE;'))
-            conn.execute(text("ALTER TABLE motherboard ADD COLUMN IF NOT EXISTS has_usb_c_header BOOLEAN DEFAULT FALSE;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS power_connector VARCHAR(20) DEFAULT '8-pin';"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS min_pcie_cables INT DEFAULT 1;"))
-            conn.execute(text("ALTER TABLE psu ADD COLUMN IF NOT EXISTS has_12vhpwr BOOLEAN DEFAULT FALSE;"))
-            conn.execute(text("ALTER TABLE psu ADD COLUMN IF NOT EXISTS atx_version VARCHAR(20) DEFAULT 'ATX 2.0';"))
-            conn.execute(text("ALTER TABLE psu ADD COLUMN IF NOT EXISTS pcie_8pin_count INT DEFAULT 2;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS slot_thickness NUMERIC(3,1);"))
-            conn.execute(text('ALTER TABLE "case" ADD COLUMN IF NOT EXISTS max_gpu_slots NUMERIC(3,1) DEFAULT 3.0;'))
-            conn.execute(text("ALTER TABLE motherboard ADD COLUMN IF NOT EXISTS max_recommended_cpu_tdp INT DEFAULT 150;"))
-            conn.execute(text("ALTER TABLE motherboard ADD COLUMN IF NOT EXISTS vrm_heatsink BOOLEAN DEFAULT TRUE;"))
-            conn.execute(text("ALTER TABLE cpu ADD COLUMN IF NOT EXISTS pcie_gen INT DEFAULT 4;"))
-            conn.execute(text("ALTER TABLE motherboard ADD COLUMN IF NOT EXISTS pcie_gen INT DEFAULT 4;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS pcie_lanes INT DEFAULT 16;"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS model_id VARCHAR(50);"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS brand VARCHAR(50);"))
-            conn.execute(text("ALTER TABLE gpu ADD COLUMN IF NOT EXISTS is_reference_only BOOLEAN DEFAULT FALSE;"))
-            conn.execute(text("ALTER TABLE cpu ADD COLUMN IF NOT EXISTS model_id VARCHAR(50);"))
-            conn.execute(text("ALTER TABLE cpu ADD COLUMN IF NOT EXISTS brand VARCHAR(50);"))
-            conn.execute(text("ALTER TABLE cpu ADD COLUMN IF NOT EXISTS is_reference_only BOOLEAN DEFAULT FALSE;"))
-            conn.execute(text("ALTER TABLE motherboard ADD COLUMN IF NOT EXISTS m2_slots_count INT DEFAULT 2;"))
-            conn.execute(text("ALTER TABLE ram ADD COLUMN IF NOT EXISTS channels INT DEFAULT 2;"))
-            conn.execute(text("""
-                CREATE TABLE IF NOT EXISTS visitor_stat (
-                    id SERIAL PRIMARY KEY,
-                    page_visited VARCHAR(50) NOT NULL,
-                    ip_hash VARCHAR(64),
-                    visited_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-            """))
-            conn.execute(text("""
-                CREATE TABLE IF NOT EXISTS feedback_report (
-                    id SERIAL PRIMARY KEY,
-                    category VARCHAR(50) NOT NULL,
-                    user_contact VARCHAR(100),
-                    description TEXT NOT NULL,
-                    build_snapshot TEXT,
-                    image_base64 TEXT,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                );
-            """))
-            conn.commit()
-    elif engine.dialect.name == "sqlite":
-        with engine.connect() as conn:
-            for table_name, col_defs in [
-                ("gpu", [("model_id", "VARCHAR(50)"), ("brand", "VARCHAR(50)"), ("is_reference_only", "BOOLEAN DEFAULT 0")]),
-                ("cpu", [("model_id", "VARCHAR(50)"), ("brand", "VARCHAR(50)"), ("is_reference_only", "BOOLEAN DEFAULT 0")]),
-                ("cooler", [("height_mm", "INTEGER"), ("type", "VARCHAR(20)"), ("rad_size_mm", "INTEGER")]),
-                ("case", [("max_gpu_len_mm", "INTEGER"), ("max_cooler_height_mm", "INTEGER"), ("max_radiator_mm", "INTEGER")]),
-            ]:
-                existing_cols = {row[1] for row in conn.execute(text(f"PRAGMA table_info('{table_name}')")).fetchall()}
-                quoted_table = f'"{table_name}"' if table_name == "case" else table_name
-                for col_name, col_type in col_defs:
-                    if col_name not in existing_cols:
-                        conn.execute(text(f"ALTER TABLE {quoted_table} ADD COLUMN {col_name} {col_type};"))
-            conn.commit()
+    run_schema_migrations(engine, raise_on_orphans=False)
 except Exception as e:
-    print(f"[Database] Migration note: {e}")
+    logger.warning("[Database] Migration note: %s", e)
 
 def resolve_gpu_vram_gb(gpu, canonical_gpu=None) -> Optional[int]:
     """
@@ -293,73 +229,141 @@ def resolve_canonical_cpu_score(cpu, db: Optional[Session] = None, cpu_models: O
 
 def get_effective_price_map(db: Session):
     """
-    Returns a dictionary mapping model_key -> price details and stock availability.
-    Always guarantees 'is_available' exists in the dictionary.
+    Returns a dictionary mapping model_key -> deterministic marketplace price candidates
+    and availability metadata.
+    - Only LIVE + is_available=True rows qualify as live candidates.
+    - Candidates are deterministically sorted ascending by (price, platform) so DB
+      insertion/query order never affects the selected marketplace price.
+    - ESTIMATED and UNAVAILABLE rows never override valid LIVE prices.
     """
     scraped = db.query(models.ScrapedPrice).all()
-    price_map = {}
+    grouped: dict = {}
     for sp in scraped:
         key = sp.model_key
         curr_price = float(sp.price_rm)
-        is_avail = bool(getattr(sp, 'is_available', False))
-        
-        # --- DEFINE STATUS AND ALL METADATA EXPLICITLY ---
-        status = getattr(sp, 'data_status', 'UNAVAILABLE') or 'UNAVAILABLE'
-        samples = int(getattr(sp, 'sample_count', 0) or 0)
-        shipping = float(getattr(sp, 'shipping_rm', 0.0) or 0.0)
-        verified_at = getattr(sp, 'last_verified_at', None)
+        is_avail = bool(getattr(sp, "is_available", False))
+        status = (getattr(sp, "data_status", None) or "UNAVAILABLE").strip().upper()
+        samples = int(getattr(sp, "sample_count", 0) or 0)
+        shipping = float(getattr(sp, "shipping_rm", 0.0) or 0.0)
+        verified_at = getattr(sp, "last_verified_at", None)
+        platform = getattr(sp, "platform", None)
 
-        # Prioritize LIVE extracted prices over UNAVAILABLE/ESTIMATED
-        if key not in price_map or (is_avail and status == "LIVE"):
-            price_map[key] = {
-                "price": curr_price,
-                "platform": sp.platform,
-                "is_available": is_avail,
-                "data_status": status,
-                "sample_count": samples,
-                "shipping": shipping,
-                "last_verified_at": verified_at
+        entry = {
+            "price": curr_price,
+            "platform": platform,
+            "is_available": is_avail,
+            "data_status": status,
+            "sample_count": samples if (is_avail and status == "LIVE") else 0,
+            "shipping": shipping,
+            "last_verified_at": verified_at,
+        }
+        grouped.setdefault(key, []).append(entry)
+
+    price_map = {}
+    for key, entries in grouped.items():
+        live_candidates = sorted(
+            (
+                e for e in entries
+                if e["data_status"] == "LIVE"
+                and e["is_available"] is True
+                and math.isfinite(e["price"])
+                and e["price"] > 0
+            ),
+            key=lambda e: (e["price"], (e["platform"] or "").lower(), e["platform"] or ""),
+        )
+        non_live = [e for e in entries if not (e["data_status"] == "LIVE" and e["is_available"])]
+        has_estimated = any(e["data_status"] == "ESTIMATED" for e in non_live)
+        fallback_status = "ESTIMATED" if has_estimated else "UNAVAILABLE"
+
+        if live_candidates:
+            best = dict(live_candidates[0])
+            best["live_candidates"] = live_candidates
+            best["fallback_status"] = fallback_status
+            price_map[key] = best
+        else:
+            sorted_non_live = sorted(
+                non_live,
+                key=lambda e: (
+                    0 if e["data_status"] == "ESTIMATED" else 1,
+                    e["price"],
+                    (e["platform"] or "").lower(),
+                    e["platform"] or "",
+                ),
+            )
+            rep = dict(sorted_non_live[0]) if sorted_non_live else {
+                "price": 0.0,
+                "platform": None,
+                "is_available": False,
+                "data_status": "UNAVAILABLE",
+                "sample_count": 0,
+                "shipping": 0.0,
+                "last_verified_at": None,
             }
+            rep["is_available"] = False
+            rep["data_status"] = fallback_status
+            rep["sample_count"] = 0
+            rep["live_candidates"] = []
+            rep["fallback_status"] = fallback_status
+            price_map[key] = rep
     return price_map
+
 
 def resolve_price_details(model_id: str, catalog_msrp: float, price_map: dict) -> dict:
     """
     Single unified price resolver shared by catalog, /simulate, /optimize, and /export/bom.
     Only `data_status == 'LIVE'` with `is_available == True` and realistic outlier bounds (>= 65% MSRP)
-    is treated as a verified live marketplace price. ESTIMATED and UNAVAILABLE rows fall back cleanly to MSRP.
+    qualifies as a verified live marketplace price. Among qualifying candidates across Shopee and
+    Lazada, deterministically selects the lowest valid LIVE price regardless of row order.
+    ESTIMATED, UNAVAILABLE, and sub-floor outlier rows never override a valid LIVE price.
     """
     msrp = float(catalog_msrp)
+    outlier_floor = msrp * 0.65
+
     if model_id in price_map:
         item = price_map[model_id]
-        status = (item.get("data_status") or "UNAVAILABLE").upper()
-        is_avail = bool(item.get("is_available", False))
-        scraped_val = float(item.get("price", msrp))
-        raw_platform = item.get("platform")
+        raw_status = (item.get("data_status") or "UNAVAILABLE").strip().upper()
+        fallback_status = (item.get("fallback_status") or ("ESTIMATED" if raw_status == "ESTIMATED" else "UNAVAILABLE")).strip().upper()
 
-        if status == "LIVE" and is_avail and scraped_val >= (msrp * 0.65):
-            platform_name = raw_platform or "Marketplace"
-            return {
-                "price": scraped_val,
-                "msrp": msrp,
-                "is_available": True,
-                "is_live_price": True,
-                "data_status": "LIVE",
-                "platform": platform_name,
-                "best_platform": platform_name,
-                "sample_count": int(item.get("sample_count", 1) or 1)
-            }
+        if "live_candidates" in item:
+            candidates = sorted(
+                item["live_candidates"],
+                key=lambda c: (float(c.get("price", 0.0)), (c.get("platform") or "").lower(), c.get("platform") or ""),
+            )
         else:
-            preserved_status = "ESTIMATED" if status == "ESTIMATED" else "UNAVAILABLE"
-            return {
-                "price": msrp,
-                "msrp": msrp,
-                "is_available": False,
-                "is_live_price": False,
-                "data_status": preserved_status,
-                "platform": "Catalog MSRP (Scraped Unavailable)" if preserved_status == "UNAVAILABLE" else "Catalog MSRP (Estimated Listing Ignored)",
-                "best_platform": None,
-                "sample_count": 0
-            }
+            # Backward compatibility for callers passing a direct flat row dict
+            if raw_status == "LIVE" and bool(item.get("is_available", False)):
+                candidates = [item]
+            else:
+                candidates = []
+
+        for cand in candidates:
+            cand_status = (cand.get("data_status") or "UNAVAILABLE").strip().upper()
+            cand_avail = bool(cand.get("is_available", False))
+            cand_price = float(cand.get("price", msrp))
+            if cand_status == "LIVE" and cand_avail and math.isfinite(cand_price) and cand_price > 0 and cand_price >= outlier_floor:
+                platform_name = cand.get("platform") or "Marketplace"
+                return {
+                    "price": cand_price,
+                    "msrp": msrp,
+                    "is_available": True,
+                    "is_live_price": True,
+                    "data_status": "LIVE",
+                    "platform": platform_name,
+                    "best_platform": platform_name,
+                    "sample_count": int(cand.get("sample_count", 1) or 1),
+                }
+
+        preserved_status = "ESTIMATED" if fallback_status == "ESTIMATED" else "UNAVAILABLE"
+        return {
+            "price": msrp,
+            "msrp": msrp,
+            "is_available": False,
+            "is_live_price": False,
+            "data_status": preserved_status,
+            "platform": "Catalog MSRP (Scraped Unavailable)" if preserved_status == "UNAVAILABLE" else "Catalog MSRP (Estimated Listing Ignored)",
+            "best_platform": None,
+            "sample_count": 0,
+        }
 
     return {
         "price": msrp,
@@ -369,7 +373,7 @@ def resolve_price_details(model_id: str, catalog_msrp: float, price_map: dict) -
         "data_status": "UNAVAILABLE",
         "platform": "Catalog MSRP",
         "best_platform": None,
-        "sample_count": 0
+        "sample_count": 0,
     }
 
 def run_scraper_in_background():
@@ -418,11 +422,10 @@ def read_root():
 def ping():
     return "ok"
 
-@app.post("/seed", status_code=201)
-def seed_database_from_fixtures(clean: bool = False, db: Session = Depends(get_db)):
+def _seed_database_from_dir(db: Session, data_dir: Path, clean: bool = False) -> dict:
     """
-    Reads external JSON fixtures and safely upserts components into PostgreSQL.
-    Filters out unmapped JSON attributes to prevent 500 TypeError crashes.
+    Validates canonical model referential integrity first, seeds canonical parent
+    tables before dependent products, and safely upserts fixtures without silent coercion.
     """
     fixtures = [
         ("cpu_models.json", models.CPUModel, "model_id"),
@@ -437,6 +440,65 @@ def seed_database_from_fixtures(clean: bool = False, db: Session = Depends(get_d
         ("psus.json", models.PSU, "psu_id"),
     ]
 
+    loaded_fixtures = {}
+    for filename, _model_cls, _id_attr in fixtures:
+        filepath = data_dir / filename
+        if filepath.exists():
+            with open(filepath, "r", encoding="utf-8") as f:
+                loaded_fixtures[filename] = json.load(f)
+
+    # 1. Load & validate canonical CPU/GPU model identities BEFORE modifying database state
+    valid_cpu_model_ids = {
+        item["model_id"]
+        for item in loaded_fixtures.get("cpu_models.json", [])
+        if item.get("model_id")
+    }
+    valid_gpu_model_ids = {
+        item["model_id"]
+        for item in loaded_fixtures.get("gpu_models.json", [])
+        if item.get("model_id")
+    }
+    if not clean:
+        if "cpu_models.json" not in loaded_fixtures:
+            valid_cpu_model_ids.update(r[0] for r in db.query(models.CPUModel.model_id).all())
+        if "gpu_models.json" not in loaded_fixtures:
+            valid_gpu_model_ids.update(r[0] for r in db.query(models.GPUModel.model_id).all())
+
+    invalid_references = []
+    for cpu_item in loaded_fixtures.get("cpus.json", []):
+        cpu_id = cpu_item.get("cpu_id")
+        model_id = cpu_item.get("model_id")
+        if not model_id or model_id not in valid_cpu_model_ids:
+            invalid_references.append({
+                "category": "CPU",
+                "product_id": cpu_id,
+                "model_id": model_id,
+            })
+
+    for gpu_item in loaded_fixtures.get("gpus.json", []):
+        gpu_id = gpu_item.get("gpu_id")
+        model_id = gpu_item.get("model_id")
+        if not model_id or model_id not in valid_gpu_model_ids:
+            invalid_references.append({
+                "category": "GPU",
+                "product_id": gpu_id,
+                "model_id": model_id,
+            })
+
+    if invalid_references:
+        summary = ", ".join(
+            f"{ref['category']} '{ref['product_id']}' -> unknown model_id '{ref['model_id']}'"
+            for ref in invalid_references
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": f"Catalog referential integrity validation failed: {summary}",
+                "invalid_references": invalid_references,
+            },
+        )
+
+    # 2. Clean in child-before-parent order so FK constraints are respected
     if clean:
         for _, model_cls, _ in reversed(fixtures):
             db.query(model_cls).delete()
@@ -445,21 +507,19 @@ def seed_database_from_fixtures(clean: bool = False, db: Session = Depends(get_d
 
     counts = {}
 
+    # 3. Seed parent canonical models first and flush before dependent products
     for filename, model_cls, id_attr in fixtures:
-        filepath = DATA_DIR / filename
-        if not filepath.exists():
+        if filename not in loaded_fixtures:
+            filepath = data_dir / filename
             print(f"[Seeder Warning] Fixture not found: {filepath}")
             continue
 
-        with open(filepath, "r", encoding="utf-8") as f:
-            items = json.load(f)
-
-        # Get valid database column names for this model
+        items = loaded_fixtures[filename]
         valid_columns = {c.name for c in model_cls.__table__.columns}
         synced_count = 0
 
         for item in items:
-            # SANITIZATION: Only keep keys that exist as real columns in PostgreSQL
+            # Keep only columns defined in ORM schema without fabricating missing values
             filtered_item = {k: v for k, v in item.items() if k in valid_columns}
 
             existing = db.query(model_cls).filter(getattr(model_cls, id_attr) == filtered_item[id_attr]).first()
@@ -470,14 +530,26 @@ def seed_database_from_fixtures(clean: bool = False, db: Session = Depends(get_d
                 db.add(model_cls(**filtered_item))
             synced_count += 1
 
+        if filename in ("cpu_models.json", "gpu_models.json"):
+            db.flush()
+
         counts[filename.replace(".json", "")] = synced_count
 
     db.commit()
     return {
         "message": "Catalog synced successfully!",
         "clean_wipe": clean,
-        "counts": counts
+        "counts": counts,
     }
+
+
+@app.post("/seed", status_code=201)
+def seed_database_from_fixtures(clean: bool = False, db: Session = Depends(get_db)):
+    """
+    Reads external JSON fixtures, validates canonical CPU/GPU references, and
+    safely upserts parent canonical models before dependent components into the DB.
+    """
+    return _seed_database_from_dir(db=db, data_dir=DATA_DIR, clean=clean)
 
 @app.post("/simulate")
 def simulate_build_configuration(request: SimulationRequest, db: Session = Depends(get_db)):
@@ -1708,9 +1780,15 @@ async def record_silent_visit(request: Request, db: Session = Depends(get_db)):
 def get_developer_dashboard(secret_key: str, db: Session = Depends(get_db)):
     """
     Private Developer-Only Insights Dashboard.
-    Access via: http://localhost:8000/admin/dashboard?secret_key=ecobuild-dev-2026
+    Requires ECOBUILD_DEV_SECRET_KEY (or DEV_SECRET_KEY) environment configuration.
     """
-    if secret_key != DEV_SECRET_KEY:
+    configured_secret = get_dev_secret_key()
+    if configured_secret is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Developer dashboard is disabled because ECOBUILD_DEV_SECRET_KEY is not configured.",
+        )
+    if not hmac.compare_digest(secret_key or "", configured_secret):
         raise HTTPException(status_code=403, detail="Unauthorized developer access.")
 
     total_pageviews = db.query(models.VisitorStat).count()
@@ -1893,23 +1971,20 @@ def get_psus(db: Session = Depends(get_db)):
 @app.get("/evaluation/metrics")
 def get_evaluation_metrics(db: Session = Depends(get_db)):
     """
-    Returns the dynamic empirical evaluation results.
-    Reads from evaluation_results.json or runs a live evaluation if missing.
+    Single source of truth for calibration and evaluation metrics.
+    Computes live metrics directly from the current dataset and evaluator so a stale
+    evaluation_results.json artifact can never be silently served as current.
     """
-    json_path = DATA_DIR / "evaluation_results.json"
-    if json_path.exists():
-        try:
-            with open(json_path, "r", encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-
-    # If file doesn't exist on Render, compute directly from DB — ZERO hardcoded dummy data
-    live_results = evaluate_and_export_results(db)
+    live_results = compute_live_evaluation_metrics(
+        db=db,
+        dataset_path=DATA_DIR / "calibration_dataset.json",
+        holdout_path=DATA_DIR / "validation_holdout_dataset.json",
+        data_dir=DATA_DIR,
+    )
     if live_results:
         return live_results
-    
-    raise HTTPException(status_code=503, detail="Evaluation dataset is not seeded. Please run POST /seed first.")
+
+    raise HTTPException(status_code=503, detail="Evaluation dataset is unavailable. Please verify calibration fixtures or run POST /seed first.")
 
 @app.post("/scrape")
 def trigger_live_market_scraper():

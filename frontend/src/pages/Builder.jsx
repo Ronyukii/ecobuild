@@ -535,7 +535,7 @@ export default function Builder({
       </div>
 
       {/* 2. Full-Width Chapter 4 Empirical Evidence Section (Directly Beneath) */}
-      <EmbeddedValidationSection />
+      <EmbeddedValidationSection backendUrl={backendUrl} />
 
       {/* Component Drawer (Modal) */}
       {activeDrawer && (
