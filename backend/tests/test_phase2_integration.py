@@ -351,10 +351,12 @@ class TestOptimizerCorrectnessAndPerformance:
         assert res["case"].form_factor == "ITX"
         assert res["psu"].form_factor in res["case"].supported_psu_form_factors.split(",")
 
-        # Impossibly low ITX budget must 404, never fall back to MATX
+        # Impossibly low ITX budget must fail with HTTP 422 infeasibility, never fall back to MATX
         with pytest.raises(HTTPException) as exc:
             optimize_build_configuration(OptimizeRequest(prompt="ITX gaming PC", budget=1500), db=db)
-        assert exc.value.status_code == 404
+        assert exc.value.status_code == 422
+        assert exc.value.detail["code"] == "INFEASIBLE_CONFIGURATION"
+        assert "1,500.00" in exc.value.detail["message"]
 
     def test_gpu_cable_and_high_tdp_cooler_constraints_in_optimizer(self, mem_db):
         db, _ = mem_db
@@ -493,8 +495,7 @@ class TestOptimizerCorrectnessAndPerformance:
 class TestBomGroundupAndCatalog:
     def test_bom_includes_compatibility_warnings_and_excludes_ref_price(self, mem_db):
         db, _ = mem_db
-        resp = export_bill_of_materials(_base_sim_request(gpu_id="rtx_4070_dual"), db=db)
-        body = json.loads(resp.body.decode("utf-8"))
+        body = export_bill_of_materials(_base_sim_request(gpu_id="rtx_4070_dual"), db=db)
 
         assert body["has_reference_only_components"] is True
         assert body["compatibility"]["overall_status"] == STATUS_UNVERIFIED
@@ -514,7 +515,7 @@ class TestBomGroundupAndCatalog:
         db.add(models.ScrapedPrice(model_key="ddr4_16gb", platform="Lazada", price_rm=170.0, shipping_rm=0.0, data_status="ESTIMATED", is_available=False))
         db.commit()
 
-        body_live = json.loads(export_bill_of_materials(_base_sim_request(), db=db).body.decode("utf-8"))
+        body_live = export_bill_of_materials(_base_sim_request(), db=db)
         cpu_live = next(c for c in body_live["components"] if c["category"] == "Processor")
         ram_est = next(c for c in body_live["components"] if c["category"] == "Memory (RAM)")
         assert cpu_live["best_platform"] == "Shopee"

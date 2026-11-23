@@ -1,47 +1,46 @@
-import os
-import hmac
-import sys
-import logging
-import threading
-import urllib.parse
 import asyncio
-import re
-import json
 import base64
 import hashlib
+import hmac
+import json
+import logging
 import math
-
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Form
-from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session
-from sqlalchemy import text
-from pydantic import BaseModel
+import os
+import re
+import sys
+import threading
+import urllib.parse
 from contextlib import asynccontextmanager
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+from sqlalchemy import func, text
+from sqlalchemy.orm import Session
+from starlette.requests import Request
 
 # Windows-specific asyncio policy patch for Playwright subprocesses
 if sys.platform == 'win32':
     asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
 
-from fastapi.responses import JSONResponse, PlainTextResponse
-from .database import get_db, engine
-from . import models
+from .compatibility import FORM_FACTOR_RANK, evaluate_build_compatibility
+from .database import engine, get_db
+from .evaluate_accuracy import compute_live_evaluation_metrics, evaluate_and_export_results
 from .migrations import run_schema_migrations
-from .scraper import run_global_scraper_pipeline
+from . import models, schemas
+from .prompt_parser import parse_user_build_prompt
 from .real_engine import (
-    calculate_heuristic_performance,
-    calculate_ground_up_performance,
-    check_physical_clearances,
     GAME_PROFILES,
     SUPPORTED_RESOLUTIONS,
+    calculate_ground_up_performance,
+    calculate_heuristic_performance,
+    check_physical_clearances,
 )
-from .compatibility import evaluate_build_compatibility, FORM_FACTOR_RANK
-from .prompt_parser import parse_user_build_prompt
-from pathlib import Path
-from sqlalchemy import func
-from starlette.requests import Request
-from .evaluate_accuracy import compute_live_evaluation_metrics, evaluate_and_export_results
-from typing import Optional
+from .scraper import run_global_scraper_pipeline
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +93,8 @@ class OptimizeRequest(BaseModel):
 try:
     models.Base.metadata.create_all(bind=engine)
     run_schema_migrations(engine, raise_on_orphans=False)
-except Exception as e:
-    logger.warning("[Database] Migration note: %s", e)
+except Exception:
+    logger.exception("[Database] Schema initialization or migration failed on startup.")
 
 def resolve_gpu_vram_gb(gpu, canonical_gpu=None) -> Optional[int]:
     """
@@ -394,10 +393,10 @@ async def lifespan(app: FastAPI):
     # Schedules the thread-safe worker at 2:00 AM daily
     scheduler.add_job(lambda: threading.Thread(target=run_scraper_in_background, daemon=True).start(), 'cron', hour=2, minute=0)
     scheduler.start()
-    print("[System] Background Autonomous Scheduler Activated.")
+    logger.info("[System] Background Autonomous Scheduler Activated.")
     yield
     scheduler.shutdown()
-    print("[System] Background Scheduler Shutdown gracefully.")
+    logger.info("[System] Background Scheduler Shutdown gracefully.")
 
 # --- FASTAPI APP INITIALIZATION ---
 app = FastAPI(
@@ -418,9 +417,137 @@ app.add_middleware(
 def read_root():
     return {"status": "online", "message": "EcoBuild Prediction Engine Active"}
 
-@app.get("/ping")
+@app.get("/ping", response_model=schemas.PingResponse)
 def ping():
-    return "ok"
+    return {"status": "ok"}
+
+
+def _serialize_column_value(value: Any) -> Any:
+    """Converts SQLAlchemy Decimal values cleanly into Python floats for JSON responses."""
+    if isinstance(value, Decimal):
+        return float(value)
+    return value
+
+
+def _build_compatibility_summary(compat: Dict[str, Any]) -> Dict[str, Any]:
+    """Builds a uniform compatibility summary envelope shared across API endpoints."""
+    checks = list(compat.get("checks") or [])
+    incompatible_findings = [c for c in checks if c.get("status") == "INCOMPATIBLE"]
+    unverified_findings = [c for c in checks if c.get("status") == "UNVERIFIED"]
+    warning_findings = [c for c in checks if c.get("status") == "WARNING"]
+    return {
+        "overall_status": compat["overall_status"],
+        "is_compatible": compat["is_compatible"],
+        "has_known_incompatibility": compat.get("has_known_incompatibility", len(incompatible_findings) > 0),
+        "has_unverified": compat.get("has_unverified", len(unverified_findings) > 0),
+        "has_warnings": compat.get("has_warnings", len(warning_findings) > 0),
+        "counts": compat["counts"],
+        "warnings": list(compat.get("warnings") or []),
+        "checks": checks,
+    }
+
+
+def _serialize_catalog_item(
+    item: Any,
+    price_details: Dict[str, Any],
+    canonical_model_map: Optional[dict] = None,
+) -> Dict[str, Any]:
+    """
+    Serializes an ORM component into a JSON-safe dictionary with standardized
+    and backward-compatible pricing metadata (never mutating the ORM instance).
+    """
+    item_dict = {
+        c.name: _serialize_column_value(getattr(item, c.name))
+        for c in item.__table__.columns
+    }
+    msrp_val = round(float(price_details["msrp"]), 2)
+    market_val = round(float(price_details["price"]), 2)
+
+    item_dict["price"] = float(item.price)
+    item_dict["msrp"] = float(item.price)
+    item_dict["market_price"] = float(price_details["price"])
+    item_dict["price_rm"] = market_val
+    item_dict["msrp_rm"] = msrp_val
+    item_dict["is_available"] = bool(price_details["is_available"])
+    item_dict["is_live_price"] = bool(price_details["is_live_price"])
+    item_dict["data_status"] = price_details.get("data_status", "UNAVAILABLE")
+    item_dict["platform"] = price_details["platform"]
+    item_dict["price_source"] = price_details["platform"]
+    item_dict["best_platform"] = price_details["best_platform"]
+    item_dict["sample_count"] = int(price_details.get("sample_count", 0) or 0)
+
+    if canonical_model_map is not None:
+        mid = getattr(item, "model_id", None)
+        c_model = canonical_model_map.get(mid) if mid else None
+        if c_model is not None and getattr(c_model, "base_score", None):
+            item_dict["canonical_base_score"] = int(c_model.base_score)
+            item_dict["canonical_model_name"] = getattr(c_model, "name", None)
+            item_dict["score_source"] = "canonical"
+        else:
+            item_dict["canonical_base_score"] = int(getattr(item, "base_score", 0) or 0)
+            item_dict["canonical_model_name"] = None
+            item_dict["score_source"] = "product_fallback"
+
+    return item_dict
+
+
+_RECOGNIZED_NON_NVME_TYPES = {"sata", "sata_ssd", "sata_hdd", "2.5_sata", "sata3", "sata_iii", "hdd"}
+
+
+def _is_recognized_non_nvme_storage(storage_type: Optional[str]) -> bool:
+    """Identifies recognized non-NVMe SATA/HDD storage types without inventing compatibility for unknown buses."""
+    if not storage_type:
+        return False
+    s_norm = str(storage_type).strip().lower()
+    if not s_norm or s_norm == "nvme_m2":
+        return False
+    return s_norm in _RECOGNIZED_NON_NVME_TYPES or "sata" in s_norm
+
+
+def _select_pareto_ram_candidates(candidate_rams: list, effective_prices: Dict[Any, float]) -> Dict[str, List[Dict[str, Any]]]:
+    """
+    Computes catalog-driven Pareto-optimal RAM frontiers per RAM generation and channel mode.
+    Retains the cheapest valid kit at each strictly shorter module height without a magic 35mm threshold.
+    """
+    ram_types = sorted({r.ram_type for r in candidate_rams if r.ram_type})
+    ram_candidates_by_type: Dict[str, List[Dict[str, Any]]] = {}
+
+    for rtype in ram_types:
+        type_rams = [r for r in candidate_rams if r.ram_type == rtype]
+        frontier: List[Dict[str, Any]] = []
+
+        for is_dual_group in (1, 0):
+            group = [
+                r for r in type_rams
+                if (1 if int(r.channels) >= 2 else 0) == is_dual_group
+            ]
+            group.sort(
+                key=lambda r: (
+                    float(effective_prices[("ram", r.ram_id)]),
+                    int(r.height_mm),
+                    -int(r.capacity_gb),
+                    r.ram_id,
+                )
+            )
+            min_height_seen = float("inf")
+            for r in group:
+                h_mm = int(r.height_mm)
+                if h_mm < min_height_seen:
+                    r_ch = int(r.channels)
+                    frontier.append({
+                        "obj": r,
+                        "id": r.ram_id,
+                        "ram_type": r.ram_type,
+                        "ch": r_ch,
+                        "is_dual": 1 if r_ch >= 2 else 0,
+                        "height_mm": h_mm,
+                        "price": float(effective_prices[("ram", r.ram_id)]),
+                    })
+                    min_height_seen = h_mm
+
+        ram_candidates_by_type[rtype] = frontier
+
+    return ram_candidates_by_type
 
 def _seed_database_from_dir(db: Session, data_dir: Path, clean: bool = False) -> dict:
     """
@@ -511,7 +638,7 @@ def _seed_database_from_dir(db: Session, data_dir: Path, clean: bool = False) ->
     for filename, model_cls, id_attr in fixtures:
         if filename not in loaded_fixtures:
             filepath = data_dir / filename
-            print(f"[Seeder Warning] Fixture not found: {filepath}")
+            logger.warning("[Seeder Warning] Fixture not found: %s", filepath)
             continue
 
         items = loaded_fixtures[filename]
@@ -551,7 +678,7 @@ def seed_database_from_fixtures(clean: bool = False, db: Session = Depends(get_d
     """
     return _seed_database_from_dir(db=db, data_dir=DATA_DIR, clean=clean)
 
-@app.post("/simulate")
+@app.post("/simulate", response_model=schemas.SimulationResponse)
 def simulate_build_configuration(request: SimulationRequest, db: Session = Depends(get_db)):
     if request.game_name not in GAME_PROFILES:
         supported = sorted(list(GAME_PROFILES.keys()))
@@ -678,24 +805,19 @@ def simulate_build_configuration(request: SimulationRequest, db: Session = Depen
         "bottleneck_status": "CPU Bottleneck" if engine_result["bottleneck_detected"] else "Balanced Synergy",
         "bottleneck_percentage": engine_result["bottleneck_severity_pct"],
         "warnings": warnings,
-        "compatibility": {
-            "overall_status": compat["overall_status"],
-            "is_compatible": compat["is_compatible"],
-            "counts": compat["counts"],
-            "checks": compat["checks"],
-        },
+        "compatibility": _build_compatibility_summary(compat),
         "pricing_source": pricing_source,
         "live_priced_components": live_count,
         "telemetry": engine_result["telemetry"],
         "algorithmic_telemetry": engine_result.get("telemetry")
     }
 
-@app.post("/optimize")
+@app.post("/optimize", response_model=schemas.OptimizeResponse)
 def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends(get_db)):
     """
     Branch-and-Bound Constrained PC Build Optimizer with Natural Language Intent.
     Preloads canonical models, precomputes deterministic clearances and lossless dominance pruning,
-    and verifies winning candidates through the shared 16-check compatibility service.
+    and verifies winning candidates through the shared 19-check compatibility service.
     """
     active_resolution = request.resolution or "1080p"
     if active_resolution not in SUPPORTED_RESOLUTIONS:
@@ -730,7 +852,8 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
     gpu_model_map = {m.model_id: m for m in db.query(models.GPUModel).all()}
     cpu_model_map = {m.model_id: m for m in db.query(models.CPUModel).all()}
     price_map = get_effective_price_map(db)
-    price_details_lookup = {}
+    price_details_lookup: Dict[Any, Dict[str, Any]] = {}
+    effective_prices: Dict[Any, float] = {}
 
     for cat_key, item_list, id_attr in [
         ("cpu", cpus, "cpu_id"), ("mobo", mobos, "mobo_id"), ("gpu", gpus, "gpu_id"),
@@ -740,8 +863,8 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         for item in item_list:
             item_id = getattr(item, id_attr)
             p_det = resolve_price_details(item_id, item.price, price_map)
-            item.effective_price = p_det["price"]
             price_details_lookup[(cat_key, item_id)] = p_det
+            effective_prices[(cat_key, item_id)] = float(p_det["price"])
 
     gpu_info_map = {
         g.gpu_id: resolve_canonical_gpu_info(g, db=None, gpu_models=gpu_model_map)
@@ -769,24 +892,24 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
     ff_pref = parsed["form_factor_pref"]
 
     if not active_budget:
-        base_cpu = pinned_cpu.effective_price if pinned_cpu else 650.0
+        base_cpu = effective_prices[("cpu", pinned_cpu.cpu_id)] if pinned_cpu else 650.0
         base_gpu = (
-            min(g.effective_price for g in pinned_gpus)
+            min(effective_prices[("gpu", g.gpu_id)] for g in pinned_gpus)
             if pinned_gpus
-            else (pinned_gpu.effective_price if pinned_gpu else 1400.0)
+            else (effective_prices[("gpu", pinned_gpu.gpu_id)] if pinned_gpu else 1400.0)
         )
         active_budget = round(base_cpu + base_gpu + 1600.0, 2)
 
     eval_cpus_orm = [pinned_cpu] if pinned_cpu else cpus
     eval_gpus_orm = pinned_gpus if pinned_gpus else gpus
 
-    # 3. Extract plain Python attributes once (avoids millions of SQLAlchemy ORM __get__ calls inside loops)
+    # 3. Extract plain Python attributes once (avoids ORM mutation and loop overhead)
     cpus_rec = sorted(
         [
             {
                 "obj": c,
                 "id": c.cpu_id,
-                "price": float(c.effective_price),
+                "price": effective_prices[("cpu", c.cpu_id)],
                 "socket": c.socket,
                 "tdp": c.tdp_watts,
                 "score": cpu_info_map[c.cpu_id]["score"],
@@ -805,7 +928,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         gpus_rec.append({
             "obj": g,
             "id": g.gpu_id,
-            "price": float(g.effective_price),
+            "price": effective_prices[("gpu", g.gpu_id)],
             "score": g_info["score"],
             "canon": g_info["canonical_model"],
             "vram": gpu_vram_map[g.gpu_id],
@@ -819,14 +942,43 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         })
     gpus_rec.sort(key=lambda r: (-r["score"], r["price"], r["id"]))
 
-    sorted_storages = sorted(storages, key=lambda s: (float(s.effective_price), s.storage_id))
-    cheapest_nvme_orm = next((s for s in sorted_storages if s.type == "NVMe_M2"), sorted_storages[0])
-    cheapest_non_nvme_orm = next((s for s in sorted_storages if s.type != "NVMe_M2"), None)
-    cheapest_nvme_rec = {"obj": cheapest_nvme_orm, "id": cheapest_nvme_orm.storage_id, "price": float(cheapest_nvme_orm.effective_price)}
-    cheapest_non_nvme_rec = (
-        {"obj": cheapest_non_nvme_orm, "id": cheapest_non_nvme_orm.storage_id, "price": float(cheapest_non_nvme_orm.effective_price)}
-        if cheapest_non_nvme_orm else None
+    sorted_storages = sorted(
+        storages,
+        key=lambda s: (effective_prices[("storage", s.storage_id)], s.storage_id),
     )
+    nvme_storages = [s for s in sorted_storages if getattr(s, "type", None) == "NVMe_M2"]
+    non_nvme_storages = [
+        s for s in sorted_storages
+        if _is_recognized_non_nvme_storage(getattr(s, "type", None))
+    ]
+    cheapest_nvme_orm = nvme_storages[0] if nvme_storages else None
+    cheapest_non_nvme_orm = non_nvme_storages[0] if non_nvme_storages else None
+
+    cheapest_nvme_rec = (
+        {
+            "obj": cheapest_nvme_orm,
+            "id": cheapest_nvme_orm.storage_id,
+            "type": cheapest_nvme_orm.type,
+            "price": effective_prices[("storage", cheapest_nvme_orm.storage_id)],
+        }
+        if cheapest_nvme_orm is not None else None
+    )
+    cheapest_non_nvme_rec = (
+        {
+            "obj": cheapest_non_nvme_orm,
+            "id": cheapest_non_nvme_orm.storage_id,
+            "type": cheapest_non_nvme_orm.type,
+            "price": effective_prices[("storage", cheapest_non_nvme_orm.storage_id)],
+        }
+        if cheapest_non_nvme_orm is not None else None
+    )
+
+    def _select_storage_for_mobo(mobo_rec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        if mobo_rec["has_m2"] and cheapest_nvme_rec is not None:
+            return cheapest_nvme_rec
+        if mobo_rec["m2_slots"] is not None and cheapest_non_nvme_rec is not None:
+            return cheapest_non_nvme_rec
+        return None
 
     complete_rams = [
         r for r in rams
@@ -841,36 +993,14 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
     if not candidate_rams:
         candidate_rams = complete_rams
 
-    ram_candidates_by_type = {}
-    for rtype in ("DDR4", "DDR5"):
-        type_rams = [r for r in candidate_rams if r.ram_type == rtype]
-        dual_rams = [r for r in type_rams if int(r.channels) >= 2]
-        lp_dual = min([r for r in dual_rams if int(r.height_mm) <= 35], key=lambda r: float(r.effective_price), default=None)
-        cheapest_dual = min(dual_rams, key=lambda r: float(r.effective_price), default=None)
-        cheapest_any = min(type_rams, key=lambda r: float(r.effective_price), default=None)
-        deduped = []
-        seen_rids = set()
-        for r in (lp_dual, cheapest_dual, cheapest_any):
-            if r is not None and r.ram_id not in seen_rids:
-                r_ch = int(r.channels)
-                deduped.append({
-                    "obj": r,
-                    "id": r.ram_id,
-                    "ram_type": r.ram_type,
-                    "ch": r_ch,
-                    "is_dual": 1 if r_ch >= 2 else 0,
-                    "height_mm": int(r.height_mm),
-                    "price": float(r.effective_price),
-                })
-                seen_rids.add(r.ram_id)
-        ram_candidates_by_type[rtype] = deduped
+    ram_candidates_by_type = _select_pareto_ram_candidates(candidate_rams, effective_prices)
 
     psus_rec = sorted(
         [
             {
                 "obj": p,
                 "id": p.psu_id,
-                "price": float(p.effective_price),
+                "price": effective_prices[("psu", p.psu_id)],
                 "wattage": p.wattage,
                 "form_factor": getattr(p, "form_factor", None),
                 "length_mm": getattr(p, "length_mm", None),
@@ -899,7 +1029,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             "max_cooler_height_mm": getattr(cs, "max_cooler_height_mm", None),
             "max_radiator_mm": getattr(cs, "max_radiator_mm", None),
             "airflow_coef": float(cs.airflow_coef),
-            "price": float(cs.effective_price),
+            "price": effective_prices[("case", cs.case_id)],
         }
         for cs in eval_cases_orm
     ]
@@ -912,11 +1042,12 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             "form_factor": m.form_factor,
             "ff_rank": FORM_FACTOR_RANK.get(m.form_factor, 99),
             "ram_type": m.ram_type,
-            "has_m2": (m.m2_slots_count or 0) > 0,
+            "m2_slots": m.m2_slots_count,
+            "has_m2": m.m2_slots_count is not None and int(m.m2_slots_count) > 0,
             "max_tdp": m.max_recommended_cpu_tdp,
             "pcie_gen": getattr(m, "pcie_gen", None),
             "has_usb_c": getattr(m, "has_usb_c_header", None),
-            "price": float(m.effective_price),
+            "price": effective_prices[("mobo", m.mobo_id)],
             "compat_complete": (
                 m.socket is not None
                 and m.form_factor in FORM_FACTOR_RANK
@@ -941,22 +1072,28 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                 "type": getattr(cl, "type", None),
                 "height_mm": getattr(cl, "height_mm", None),
                 "rad_size_mm": getattr(cl, "rad_size_mm", None),
-                "price": float(cl.effective_price),
+                "price": effective_prices[("cooler", cl.cooler_id)],
             }
             for cl in coolers
         ],
         key=lambda cl: (cl["price"], cl["id"]),
     )
 
-    # 4. Precompute GPU x Case and Cooler x Case physical clearances once outside main loops
+    # 4. Precompute GPU x Case and Cooler x Case physical clearances with exact rejection reasons
     gpu_case_ok = {}
+    gpu_case_reason = {}
     for g in gpus_rec:
         gid = g["id"]
         g_slots = g["slot_thickness"]
         for cs in cases_rec:
             csid = cs["id"]
-            if g_slots is None or cs["max_gpu_slots"] is None or g_slots > cs["max_gpu_slots"]:
+            if g_slots is None or cs["max_gpu_slots"] is None:
                 gpu_case_ok[(gid, csid)] = False
+                gpu_case_reason[(gid, csid)] = "missing"
+                continue
+            if g_slots > cs["max_gpu_slots"]:
+                gpu_case_ok[(gid, csid)] = False
+                gpu_case_reason[(gid, csid)] = "clearance"
                 continue
             clr_g = check_physical_clearances(
                 gpu_id=gid, cooler_id="", case_id=csid,
@@ -964,12 +1101,20 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                 case_name=cs["name"],
                 case_max_gpu_len_mm=cs["max_gpu_len_mm"],
             )
-            gpu_case_ok[(gid, csid)] = (
-                not any(m.startswith("GPU Collision") for m in clr_g["conflicts"])
-                and not any("GPU Clearance" in m for m in clr_g["unverified"])
-            )
+            has_gpu_conflict = any(m.startswith("GPU Collision") for m in clr_g["conflicts"])
+            has_gpu_unverified = any("GPU Clearance" in m for m in clr_g["unverified"])
+            if has_gpu_conflict:
+                gpu_case_ok[(gid, csid)] = False
+                gpu_case_reason[(gid, csid)] = "clearance"
+            elif has_gpu_unverified:
+                gpu_case_ok[(gid, csid)] = False
+                gpu_case_reason[(gid, csid)] = "missing"
+            else:
+                gpu_case_ok[(gid, csid)] = True
+                gpu_case_reason[(gid, csid)] = "ok"
 
     cooler_case_ok = {}
+    cooler_case_reason = {}
     for cl in coolers_rec:
         clid = cl["id"]
         for cs in cases_rec:
@@ -983,21 +1128,31 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                 case_max_cooler_height_mm=cs["max_cooler_height_mm"],
                 case_max_radiator_mm=cs["max_radiator_mm"],
             )
-            cooler_case_ok[(clid, csid)] = (
-                not any(not m.startswith("GPU Collision") for m in clr_c["conflicts"])
-                and not any("GPU Clearance" not in m for m in clr_c["unverified"])
-            )
+            has_cl_conflict = any(not m.startswith("GPU Collision") for m in clr_c["conflicts"])
+            has_cl_unverified = any("GPU Clearance" not in m for m in clr_c["unverified"])
+            if has_cl_conflict:
+                cooler_case_ok[(clid, csid)] = False
+                cooler_case_reason[(clid, csid)] = "clearance"
+            elif has_cl_unverified:
+                cooler_case_ok[(clid, csid)] = False
+                cooler_case_reason[(clid, csid)] = "missing"
+            else:
+                cooler_case_ok[(clid, csid)] = True
+                cooler_case_reason[(clid, csid)] = "ok"
 
-    # Search Space & Pruning Telemetry Counters
+    # Search Space & Pruning Telemetry Counters (separated by actual cause)
     total_pairs = len(cpus_rec) * len(gpus_rec)
     pruned_by_budget = 0
-    pruned_by_compatibility = 0
+    pruned_by_physical_clearance = 0
+    pruned_by_electrical_or_platform = 0
+    pruned_by_missing_specs = 0
     pruned_by_dominance_bound = 0
     feasible_evaluations = 0
 
-    best_build = None
-    best_compat = None
-    best_winner_results = None
+    best_winner_orm: Optional[Dict[str, Any]] = None
+    best_winner_metrics: Optional[Dict[str, Any]] = None
+    best_compat: Optional[Dict[str, Any]] = None
+    best_winner_results: Optional[Dict[str, Any]] = None
     best_rank = (-1.0, -1, float('-inf'))
 
     all_catalog_games = list(GAME_PROFILES.keys())
@@ -1089,7 +1244,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         viable_mobos = cpu_mobos_map[cpu["id"]]
         viable_coolers = cpu_coolers_map[cpu["id"]]
         if not viable_mobos or not viable_coolers:
-            pruned_by_compatibility += len(gpus_rec)
+            pruned_by_electrical_or_platform += len(gpus_rec)
             continue
 
         min_cooler_price = viable_coolers[0]["price"]
@@ -1101,7 +1256,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             gpu_vram = gpu["vram"]
 
             if gpu["slot_thickness"] is None or not gpu["power_type"] or gpu["min_pcie_cables"] is None:
-                pruned_by_compatibility += 1
+                pruned_by_missing_specs += 1
                 continue
 
             total_system_tdp = cpu["tdp"] + gpu["tdp"] + 50
@@ -1110,10 +1265,12 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             is_16pin_gpu = gpu["is_16pin"]
             gpu_cables_req = gpu["min_pcie_cables"]
             power_psus = []
+            saw_psu_missing_connector = False
             for p in psus_rec:
                 if p["wattage"] < req_psu_wattage:
                     continue
                 if p["has_12vhpwr"] is None or p["pcie_8pin_count"] is None:
+                    saw_psu_missing_connector = True
                     continue
                 if is_16pin_gpu:
                     if not (bool(p["has_12vhpwr"]) or int(p["pcie_8pin_count"]) >= int(gpu_cables_req)):
@@ -1124,7 +1281,10 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                 power_psus.append(p)
 
             if not power_psus:
-                pruned_by_compatibility += 1
+                if saw_psu_missing_connector:
+                    pruned_by_missing_specs += 1
+                else:
+                    pruned_by_electrical_or_platform += 1
                 continue
 
             if is_16pin_gpu and len(power_psus) > 1:
@@ -1133,21 +1293,31 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             # Precompute cheapest compatible PSU per GPU-compatible case once per (cpu, gpu) pair
             gpu_case_psu_list = []
             gid = gpu["id"]
+            saw_clearance_block = False
             for cs in cases_rec:
-                if not gpu_case_ok[(gid, cs["id"])] or cs["max_psu_len"] is None or not cs["psu_ffs"]:
+                g_cs_reason = gpu_case_reason[(gid, cs["id"])]
+                if g_cs_reason != "ok":
+                    if g_cs_reason == "clearance":
+                        saw_clearance_block = True
                     continue
-                valid_psu = next(
-                    (p for p in power_psus
-                     if p["form_factor"] in cs["psu_ffs"]
-                     and p["length_mm"] is not None
-                     and p["length_mm"] <= cs["max_psu_len"]),
-                    None
-                )
+                if cs["max_psu_len"] is None or not cs["psu_ffs"]:
+                    continue
+                valid_psu = None
+                for p in power_psus:
+                    if p["form_factor"] is None or p["length_mm"] is None:
+                        continue
+                    if p["form_factor"] in cs["psu_ffs"] and p["length_mm"] <= cs["max_psu_len"]:
+                        valid_psu = p
+                        break
+                    saw_clearance_block = True
                 if valid_psu is not None:
                     gpu_case_psu_list.append((cs, valid_psu, cs["price"] + valid_psu["price"]))
 
             if not gpu_case_psu_list:
-                pruned_by_compatibility += 1
+                if saw_clearance_block:
+                    pruned_by_physical_clearance += 1
+                else:
+                    pruned_by_missing_specs += 1
                 continue
 
             gpu_case_psu_list.sort(key=lambda row: (row[2], -row[0]["airflow_coef"], row[0]["id"]))
@@ -1157,9 +1327,12 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             # Exact pair-level budget + upper-bound dominance pruning
             mobo_ram_floors = []
             max_pair_dual = 0
+            saw_mobo_missing_storage = False
             for mobo in viable_mobos:
-                st_rec = cheapest_nvme_rec if mobo["has_m2"] else cheapest_non_nvme_rec
+                st_rec = _select_storage_for_mobo(mobo)
                 r_cands = ram_candidates_by_type.get(mobo["ram_type"]) or []
+                if st_rec is None and mobo["m2_slots"] is None:
+                    saw_mobo_missing_storage = True
                 if st_rec and r_cands:
                     min_r_price = min(r["price"] for r in r_cands)
                     mobo_ram_floors.append(mobo["price"] + min_r_price + st_rec["price"])
@@ -1167,7 +1340,10 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                         max_pair_dual = 1
 
             if not mobo_ram_floors:
-                pruned_by_compatibility += 1
+                if saw_mobo_missing_storage:
+                    pruned_by_missing_specs += 1
+                else:
+                    pruned_by_electrical_or_platform += 1
                 continue
 
             min_pair_cost = core_cost + min(mobo_ram_floors) + min_cooler_price + min_case_psu_cost
@@ -1189,14 +1365,17 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
 
             for mobo in viable_mobos:
                 mobo_ff_rank = mobo["ff_rank"]
-                storage_cand = cheapest_nvme_rec if mobo["has_m2"] else cheapest_non_nvme_rec
+                storage_cand = _select_storage_for_mobo(mobo)
                 if not storage_cand:
-                    pruned_by_compatibility += 1
+                    if mobo["m2_slots"] is None:
+                        pruned_by_missing_specs += 1
+                    else:
+                        pruned_by_electrical_or_platform += 1
                     continue
 
                 mobo_cases = [row for row in gpu_case_psu_list if mobo_ff_rank <= row[0]["ff_rank"]]
                 if not mobo_cases:
-                    pruned_by_compatibility += 1
+                    pruned_by_physical_clearance += 1
                     continue
 
                 min_mobo_case_psu_cost = mobo_cases[0][2]
@@ -1227,8 +1406,11 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
 
                     for cooler in viable_coolers:
                         cl_ram_limit = cooler["ram_limit"]
-                        if ram_height is None or cl_ram_limit is None or ram_height > cl_ram_limit:
-                            pruned_by_compatibility += 1
+                        if ram_height is None or cl_ram_limit is None:
+                            pruned_by_missing_specs += 1
+                            continue
+                        if ram_height > cl_ram_limit:
+                            pruned_by_physical_clearance += 1
                             continue
 
                         cl_subtotal = subtotal + cooler["price"]
@@ -1255,8 +1437,12 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                                 pruned_by_budget += 1
                                 break
 
-                            if not cooler_case_ok[(cl_id, cs["id"])]:
-                                pruned_by_compatibility += 1
+                            cl_cs_reason = cooler_case_reason[(cl_id, cs["id"])]
+                            if cl_cs_reason == "clearance":
+                                pruned_by_physical_clearance += 1
+                                continue
+                            if cl_cs_reason == "missing":
+                                pruned_by_missing_specs += 1
                                 continue
 
                             feasible_evaluations += 1
@@ -1270,7 +1456,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                                 pruned_by_dominance_bound += 1
                                 continue
 
-                            # Authoritative shared 16-check compatibility gate for strictly improving candidates
+                            # Authoritative shared 19-check compatibility gate for strictly improving candidates
                             compat = evaluate_build_compatibility(
                                 cpu=cpu["obj"], mobo=mobo["obj"], gpu=gpu["obj"], cooler=cooler["obj"], case=cs["obj"],
                                 ram=ram["obj"], psu=valid_psu["obj"], storage=storage_cand["obj"],
@@ -1278,13 +1464,22 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                                 canonical_cpu=cpu["canon"],
                             )
                             if not compat["is_compatible"]:
-                                pruned_by_compatibility += 1
+                                if compat.get("has_known_incompatibility"):
+                                    incompat_cats = {
+                                        c.get("category") for c in compat.get("incompatible_findings", [])
+                                    }
+                                    if "Clearance" in incompat_cats or "Form Factor" in incompat_cats:
+                                        pruned_by_physical_clearance += 1
+                                    else:
+                                        pruned_by_electrical_or_platform += 1
+                                else:
+                                    pruned_by_missing_specs += 1
                                 continue
 
                             best_rank = candidate_rank
                             best_compat = compat
                             best_winner_results = result_map
-                            best_build = {
+                            best_winner_orm = {
                                 "cpu": cpu["obj"],
                                 "mobo": mobo["obj"],
                                 "gpu": gpu["obj"],
@@ -1293,6 +1488,8 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                                 "ram": ram["obj"],
                                 "psu": valid_psu["obj"],
                                 "storage": storage_cand["obj"],
+                            }
+                            best_winner_metrics = {
                                 "total_price_rm": round(total_cost, 2),
                                 "composite_gaming_score": composite_score,
                                 "catalog_game_fps": dict(game_fps_map),
@@ -1300,26 +1497,66 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                             if (composite_score, ram_dual) == (cl_upper_score, ram_dual):
                                 break
 
-    if not best_build:
+    pruned_by_compatibility_total = (
+        pruned_by_physical_clearance
+        + pruned_by_electrical_or_platform
+        + pruned_by_missing_specs
+    )
+
+    if not best_winner_orm or not best_winner_metrics or not best_compat or not best_winner_results:
+        storage_issue = (
+            cheapest_nvme_rec is None and cheapest_non_nvme_rec is None
+        ) or (
+            cheapest_non_nvme_rec is None and all((m["m2_slots"] or 0) <= 0 for m in mobos_rec)
+        )
+        infeasible_msg = (
+            "No compatible storage configuration exists in the catalog for the available motherboards."
+            if storage_issue
+            else f"No physically and electrically compatible configuration could be synthesized under RM {active_budget:,.2f}. Try increasing the budget ceiling."
+        )
         raise HTTPException(
-            status_code=404,
-            detail=f"No physically compatible configuration could be synthesized under RM {active_budget:,.2f}. Try increasing the budget ceiling."
+            status_code=422,
+            detail={
+                "code": "INFEASIBLE_CONFIGURATION",
+                "message": infeasible_msg,
+                "active_budget_ceiling_rm": active_budget,
+                "resolution": active_resolution,
+                "target_game": request.game_name,
+                "storage_available": {
+                    "nvme_m2": cheapest_nvme_rec is not None,
+                    "recognized_non_nvme": cheapest_non_nvme_rec is not None,
+                },
+                "pruning_summary": {
+                    "primary_combinations": total_pairs,
+                    "pruned_by_budget_limit": pruned_by_budget,
+                    "pruned_by_physical_clearance": pruned_by_physical_clearance,
+                    "pruned_by_electrical_or_platform": pruned_by_electrical_or_platform,
+                    "pruned_by_missing_specifications": pruned_by_missing_specs,
+                    "pruned_by_compatibility_total": pruned_by_compatibility_total,
+                    "pruned_by_dominance_bound": pruned_by_dominance_bound,
+                    "feasible_candidates_simulated": feasible_evaluations,
+                },
+            },
         )
 
     # Populate full catalog game FPS & thermal telemetry for winner
-    w_cpu = best_build["cpu"]
-    w_gpu = best_build["gpu"]
-    w_cooler = best_build["cooler"]
-    w_case = best_build["case"]
-    w_ram = best_build["ram"]
+    w_cpu = best_winner_orm["cpu"]
+    w_mobo = best_winner_orm["mobo"]
+    w_gpu = best_winner_orm["gpu"]
+    w_cooler = best_winner_orm["cooler"]
+    w_case = best_winner_orm["case"]
+    w_ram = best_winner_orm["ram"]
+    w_psu = best_winner_orm["psu"]
+    w_storage = best_winner_orm["storage"]
+
     w_cpu_score = cpu_info_map[w_cpu.cpu_id]["score"]
     w_gpu_score = gpu_info_map[w_gpu.gpu_id]["score"]
     w_gpu_vram = gpu_vram_map[w_gpu.gpu_id]
-    w_ram_ch = getattr(w_ram, "channels", 2) or 2
+    w_ram_ch = int(w_ram.channels) if getattr(w_ram, "channels", None) else 2
 
-    if any(g not in best_build["catalog_game_fps"] for g in all_catalog_games):
+    if any(g not in best_winner_metrics["catalog_game_fps"] for g in all_catalog_games):
         for g_name in all_catalog_games:
-            if g_name not in best_build["catalog_game_fps"]:
+            if g_name not in best_winner_metrics["catalog_game_fps"]:
                 res = calculate_heuristic_performance(
                     gpu_score=w_gpu_score,
                     cpu_score=w_cpu_score,
@@ -1333,32 +1570,55 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                     ambient_temp=active_ambient,
                     ram_channels=w_ram_ch
                 )
-                best_build["catalog_game_fps"][g_name] = res["predicted_fps"]
+                best_winner_metrics["catalog_game_fps"][g_name] = res["predicted_fps"]
                 best_winner_results[g_name] = res
 
     primary_game = request.game_name or "Cyberpunk 2077"
     primary_res = best_winner_results.get(primary_game) or next(iter(best_winner_results.values()))
 
-    best_build["target_game"] = request.game_name
-    best_build["resolution"] = active_resolution
-    best_build["predicted_fps"] = best_build["catalog_game_fps"].get(primary_game, primary_res["predicted_fps"])
-    best_build["cpu_temp_c"] = primary_res["cpu_temp_c"]
-    best_build["gpu_temp_c"] = primary_res["gpu_temp_c"]
-    best_build["case_internal_temp_c"] = primary_res["case_internal_temp_c"]
-    best_build["thermal_status"] = primary_res["thermal_status"]
+    # Honest serialized component payloads and standardized pricing metadata (zero ORM mutation)
+    serialized_components = {
+        "cpu": schemas.CPUProductResponse(
+            **_serialize_catalog_item(
+                w_cpu, price_details_lookup[("cpu", w_cpu.cpu_id)], canonical_model_map=cpu_model_map
+            )
+        ),
+        "mobo": schemas.MotherboardProductResponse(
+            **_serialize_catalog_item(w_mobo, price_details_lookup[("mobo", w_mobo.mobo_id)])
+        ),
+        "gpu": schemas.GPUProductResponse(
+            **_serialize_catalog_item(
+                w_gpu, price_details_lookup[("gpu", w_gpu.gpu_id)], canonical_model_map=gpu_model_map
+            )
+        ),
+        "cooler": schemas.CoolerProductResponse(
+            **_serialize_catalog_item(w_cooler, price_details_lookup[("cooler", w_cooler.cooler_id)])
+        ),
+        "case": schemas.CaseProductResponse(
+            **_serialize_catalog_item(w_case, price_details_lookup[("case", w_case.case_id)])
+        ),
+        "ram": schemas.RAMProductResponse(
+            **_serialize_catalog_item(w_ram, price_details_lookup[("ram", w_ram.ram_id)])
+        ),
+        "psu": schemas.PSUProductResponse(
+            **_serialize_catalog_item(w_psu, price_details_lookup[("psu", w_psu.psu_id)])
+        ),
+        "storage": schemas.StorageProductResponse(
+            **_serialize_catalog_item(w_storage, price_details_lookup[("storage", w_storage.storage_id)])
+        ),
+    }
 
-    # Honest per-component pricing metadata
     component_pricing = {}
     live_count = 0
     for cat_key, comp_obj, id_attr in [
-        ("cpu", best_build["cpu"], "cpu_id"),
-        ("mobo", best_build["mobo"], "mobo_id"),
-        ("gpu", best_build["gpu"], "gpu_id"),
-        ("cooler", best_build["cooler"], "cooler_id"),
-        ("case", best_build["case"], "case_id"),
-        ("ram", best_build["ram"], "ram_id"),
-        ("psu", best_build["psu"], "psu_id"),
-        ("storage", best_build["storage"], "storage_id"),
+        ("cpu", w_cpu, "cpu_id"),
+        ("mobo", w_mobo, "mobo_id"),
+        ("gpu", w_gpu, "gpu_id"),
+        ("cooler", w_cooler, "cooler_id"),
+        ("case", w_case, "case_id"),
+        ("ram", w_ram, "ram_id"),
+        ("psu", w_psu, "psu_id"),
+        ("storage", w_storage, "storage_id"),
     ]:
         p_det = price_details_lookup[(cat_key, getattr(comp_obj, id_attr))]
         if p_det["is_live_price"]:
@@ -1367,9 +1627,11 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             "price_rm": round(p_det["price"], 2),
             "msrp_rm": round(p_det["msrp"], 2),
             "data_status": p_det["data_status"],
-            "is_live_price": p_det["is_live_price"],
+            "is_available": bool(p_det["is_available"]),
+            "is_live_price": bool(p_det["is_live_price"]),
             "best_platform": p_det["best_platform"],
             "price_source": p_det["platform"],
+            "sample_count": int(p_det.get("sample_count", 0) or 0),
         }
 
     if live_count == 8:
@@ -1379,51 +1641,189 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
     else:
         opt_pricing_source = "Catalog MSRP Fallback"
 
-    best_build["pricing_source"] = opt_pricing_source
-    best_build["live_priced_components"] = live_count
-    best_build["component_pricing"] = component_pricing
-    best_build["compatibility"] = {
-        "overall_status": best_compat["overall_status"],
-        "is_compatible": best_compat["is_compatible"],
-        "counts": best_compat["counts"],
-        "warnings": best_compat["warnings"],
-        "checks": best_compat["checks"],
-    }
+    checks_by_id = {c["check_id"]: c for c in best_compat["checks"]}
+    disclosures: List[str] = []
+
+    fallback_dim_fields: List[str] = []
+    if w_case.max_gpu_len_mm is None:
+        fallback_dim_fields.append("case.max_gpu_len_mm")
+    if w_cooler.type == "Air" and w_case.max_cooler_height_mm is None:
+        fallback_dim_fields.append("case.max_cooler_height_mm")
+    if w_cooler.type == "AIO":
+        if w_cooler.rad_size_mm is None:
+            fallback_dim_fields.append("cooler.rad_size_mm")
+        if w_case.max_radiator_mm is None:
+            fallback_dim_fields.append("case.max_radiator_mm")
+
+    if fallback_dim_fields:
+        disclosures.append(
+            f"Physical clearance verification relied on HARDWARE_DIMENSIONS reference lookup for {', '.join(fallback_dim_fields)} (database column unavailable)."
+        )
+
+    used_non_nvme_fallback = w_storage.type != "NVMe_M2"
+    if used_non_nvme_fallback:
+        if cheapest_nvme_rec is None:
+            storage_rationale = (
+                f"Selected {w_storage.name} ({w_storage.type}) because no NVMe_M2 drive was available in the catalog. "
+                "Motherboard SATA port/drive-bay counts are not modeled in the database schema."
+            )
+            disclosures.append(
+                f"Storage fallback active: no NVMe_M2 SKU available; selected {w_storage.type} drive without modeled motherboard SATA port count."
+            )
+        else:
+            storage_rationale = (
+                f"Selected {w_storage.name} ({w_storage.type}) because {w_mobo.name} has 0 M.2 slots "
+                "(NVMe_M2 drives exist in the catalog but require an M.2 slot). "
+                "Motherboard SATA port/drive-bay counts are not modeled in the database schema."
+            )
+            disclosures.append(
+                f"Storage fallback active: selected {w_storage.type} drive because {w_mobo.name} has 0 M.2 slots "
+                "(motherboard SATA port count is not modeled in the database schema)."
+            )
+    else:
+        st_check = checks_by_id.get("storage_mobo_interface")
+        if st_check and st_check["status"] == "WARNING":
+            storage_rationale = (
+                f"Selected {w_storage.name} ({w_storage.type}); notice: {st_check['message']}"
+            )
+            disclosures.append(st_check["message"])
+        else:
+            storage_rationale = (
+                f"Selected {w_storage.name} ({w_storage.type}) for {w_mobo.name} ({w_mobo.m2_slots_count} M.2 slots)."
+            )
 
     ram_channel_desc = "dual-channel" if w_ram_ch >= 2 else "single-channel (budget-constrained fallback)"
+    ram_cap_check = checks_by_id.get("ram_capacity_config")
+    ram_clr_text = (
+        "unrestricted overhang clearance"
+        if getattr(w_cooler, "max_ram_clearance_mm", None) == 999
+        else f"{w_cooler.max_ram_clearance_mm}mm cooler RAM clearance"
+    )
+    ram_rationale = (
+        f"Allocated {w_ram.name} ({w_ram.capacity_gb}GB {w_ram.ram_type}, {w_ram.height_mm}mm) with "
+        f"{ram_channel_desc} configuration ({ram_clr_text})."
+    )
+    if w_ram_ch < 2:
+        disclosures.append(
+            f"Memory bandwidth trade-off: selected single-channel kit ({w_ram.name}) due to budget constraints."
+        )
+    if ram_cap_check and ram_cap_check["status"] == "WARNING":
+        ram_rationale += f" Warning: {ram_cap_check['message']}"
+        disclosures.append(ram_cap_check["message"])
 
-    # Telemetry and Selection Rationales
-    best_build["optimizer_telemetry"] = {
-        "execution_mode": "Hybrid (Prompt + Budget)" if (request.prompt and request.budget) else ("Prompt Intent" if request.prompt else "Budget-Driven Branch-and-Bound"),
-        "active_budget_ceiling_rm": active_budget,
+    psu_conn_check = checks_by_id.get("gpu_psu_power_connectors")
+    psu_rationale = (
+        f"Provisioned {w_psu.wattage}W {w_psu.form_factor} unit ({w_psu.efficiency}) delivering wattage and connector headroom over estimated "
+        f"{w_cpu.tdp_watts + w_gpu.tdp_watts + 50}W peak demand."
+    )
+    if psu_conn_check and psu_conn_check["status"] == "WARNING":
+        psu_rationale += f" Notice: {psu_conn_check['message']}"
+        disclosures.append(psu_conn_check["message"])
+
+    mobo_rationale = (
+        f"Paired {w_mobo.name} ({w_mobo.form_factor}) to match {w_cpu.socket} socket with VRM rated for "
+        f"{w_mobo.max_recommended_cpu_tdp}W (CPU requires {w_cpu.tdp_watts}W)."
+    )
+    pcie_check = checks_by_id.get("pcie_bandwidth_x8")
+    if pcie_check and pcie_check["status"] == "WARNING":
+        mobo_rationale += f" PCIe Warning: {pcie_check['message']}"
+        disclosures.append(pcie_check["message"])
+    usbc_check = checks_by_id.get("case_mobo_usbc_header")
+    if usbc_check and usbc_check["status"] == "WARNING":
+        mobo_rationale += f" Front USB-C Warning: {usbc_check['message']}"
+        disclosures.append(usbc_check["message"])
+
+    chassis_cooler_rationale = (
+        f"Matched {w_cooler.name} ({w_cooler.max_tdp}W TDP rating) and {w_gpu.name} inside {w_case.name} ({w_case.form_factor})"
+    )
+    if fallback_dim_fields:
+        chassis_cooler_rationale += f" using HARDWARE_DIMENSIONS fallback for {', '.join(fallback_dim_fields)}."
+    else:
+        chassis_cooler_rationale += " using persisted database chassis/cooler dimensions."
+
+    rationales = {
+        "processor": f"Selected {w_cpu.name} ({w_cpu.socket}) to satisfy compute requirements.",
+        "motherboard": mobo_rationale,
+        "memory": ram_rationale,
+        "power_supply": psu_rationale,
+        "storage": storage_rationale,
+        "chassis_cooler_fit": chassis_cooler_rationale,
+    }
+    if best_compat["has_warnings"]:
+        rationales["compatibility_advisories"] = (
+            f"Build passed all blocking compatibility gates with {best_compat['counts']['warning']} advisory warning(s): "
+            + " | ".join(
+                c["message"] for c in best_compat["checks"] if c["status"] == "WARNING"
+            )
+        )
+
+    opt_warnings = list(best_compat["warnings"])
+    if gpu_info_map[w_gpu.gpu_id]["warning"]:
+        opt_warnings.append(gpu_info_map[w_gpu.gpu_id]["warning"])
+    if cpu_info_map[w_cpu.cpu_id]["warning"]:
+        opt_warnings.append(cpu_info_map[w_cpu.cpu_id]["warning"])
+
+    return {
+        **serialized_components,
+        "total_price_rm": best_winner_metrics["total_price_rm"],
+        "composite_gaming_score": best_winner_metrics["composite_gaming_score"],
+        "catalog_game_fps": best_winner_metrics["catalog_game_fps"],
         "target_game": request.game_name,
         "resolution": active_resolution,
-        "natural_language_audit": {
-            "raw_prompt": request.prompt,
-            "parsing_notes": parsed["parsing_notes"]
+        "predicted_fps": best_winner_metrics["catalog_game_fps"].get(
+            primary_game, primary_res["predicted_fps"]
+        ),
+        "cpu_temp_c": primary_res["cpu_temp_c"],
+        "gpu_temp_c": primary_res["gpu_temp_c"],
+        "case_internal_temp_c": primary_res["case_internal_temp_c"],
+        "thermal_status": primary_res["thermal_status"],
+        "pricing_source": opt_pricing_source,
+        "live_priced_components": live_count,
+        "component_pricing": component_pricing,
+        "compatibility": _build_compatibility_summary(best_compat),
+        "warnings": opt_warnings,
+        "optimizer_telemetry": {
+            "execution_mode": (
+                "Hybrid (Prompt + Budget)"
+                if (request.prompt and request.budget)
+                else ("Prompt Intent" if request.prompt else "Budget-Driven Branch-and-Bound")
+            ),
+            "active_budget_ceiling_rm": active_budget,
+            "target_game": request.game_name,
+            "resolution": active_resolution,
+            "natural_language_audit": {
+                "raw_prompt": request.prompt,
+                "parsing_notes": parsed["parsing_notes"],
+            },
+            "search_space_pruning": {
+                "primary_combinations": total_pairs,
+                "pruned_by_budget_limit": pruned_by_budget,
+                "pruned_by_physical_clearance": pruned_by_physical_clearance,
+                "pruned_by_electrical_or_platform": pruned_by_electrical_or_platform,
+                "pruned_by_missing_specifications": pruned_by_missing_specs,
+                "pruned_by_compatibility_total": pruned_by_compatibility_total,
+                "pruned_by_dominance_bound": pruned_by_dominance_bound,
+                "feasible_candidates_simulated": feasible_evaluations,
+            },
+            "optimization_criteria": {
+                "objective": (
+                    f"Maximize {request.game_name} FPS Index"
+                    if request.game_name
+                    else "Maximize Multi-Game Geometric Mean Performance Index"
+                ),
+                "evaluated_catalog_titles": objective_games,
+                "composite_score_achieved": best_winner_metrics["composite_gaming_score"],
+            },
+            "selection_rationales": rationales,
+            "storage_selection": {
+                "nvme_storage_available": cheapest_nvme_rec is not None,
+                "non_nvme_storage_available": cheapest_non_nvme_rec is not None,
+                "selected_storage_type": w_storage.type,
+                "used_non_nvme_fallback": used_non_nvme_fallback,
+            },
+            "assumptions_and_disclosures": disclosures,
         },
-        "search_space_pruning": {
-            "primary_combinations": total_pairs,
-            "pruned_by_budget_limit": pruned_by_budget,
-            "pruned_by_physical_clearance": pruned_by_compatibility,
-            "pruned_by_dominance_bound": pruned_by_dominance_bound,
-            "feasible_candidates_simulated": feasible_evaluations
-        },
-        "optimization_criteria": {
-            "objective": f"Maximize {request.game_name} FPS Index" if request.game_name else "Maximize Multi-Game Geometric Mean Performance Index",
-            "evaluated_catalog_titles": objective_games,
-            "composite_score_achieved": best_build["composite_gaming_score"]
-        },
-        "selection_rationales": {
-            "processor": f"Selected {w_cpu.name} ({w_cpu.socket}) to satisfy compute requirements.",
-            "motherboard": f"Paired {best_build['mobo'].name} ({best_build['mobo'].form_factor}) to match {w_cpu.socket} socket with VRM rated for {best_build['mobo'].max_recommended_cpu_tdp}W (CPU requires {w_cpu.tdp_watts}W).",
-            "memory": f"Allocated {w_ram.name} ({w_ram.capacity_gb}GB {w_ram.ram_type}) with {ram_channel_desc} memory configuration.",
-            "power_supply": f"Provisioned {best_build['psu'].wattage}W {best_build['psu'].form_factor} unit ({best_build['psu'].efficiency}) delivering stable power and connector headroom over estimated {w_cpu.tdp_watts + w_gpu.tdp_watts + 50}W peak demand.",
-            "chassis_cooler_fit": f"Verified {w_cooler.name} ({w_cooler.max_tdp}W TDP rating) and GPU fitment inside {w_case.name} ({w_case.form_factor})."
-        }
     }
-
-    return best_build
 
 @app.post("/compare-groundup")
 def compare_groundup_vs_realworld(request: SimulationRequest, db: Session = Depends(get_db)):
@@ -1569,7 +1969,7 @@ def compare_groundup_vs_realworld(request: SimulationRequest, db: Session = Depe
     }
 
 # --- BILL OF MATERIALS (BOM) EXPORT ---
-@app.post("/export/bom")
+@app.post("/export/bom", response_model=schemas.BomExportResponse)
 def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(get_db)):
     if request.game_name not in GAME_PROFILES:
         supported = sorted(list(GAME_PROFILES.keys()))
@@ -1605,8 +2005,8 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
         if not psu: missing.append(f"PSU: '{request.psu_id}'")
         if not storage: missing.append(f"Storage: '{request.storage_id}'")
         raise HTTPException(
-            status_code=400,
-            detail=f"BOM generation failed. Missing component in DB: {', '.join(missing)}. Please run POST /seed."
+            status_code=404,
+            detail=f"BOM generation failed. Missing components: {', '.join(missing)}"
         )
 
     gpu_info = resolve_canonical_gpu_info(gpu, db=db)
@@ -1671,7 +2071,7 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
     live_count = 0
     has_reference_only = False
 
-    for category, model_id, name, catalog_price, comp_obj in raw_components:
+    for category, component_id, name, catalog_price, comp_obj in raw_components:
         is_ref = bool(getattr(comp_obj, 'is_reference_only', False))
         msrp_val = round(float(catalog_price), 2)
 
@@ -1680,13 +2080,16 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
             reference_only_value_rm += float(catalog_price)
             components_list.append({
                 "category": category,
+                "component_id": component_id,
                 "name": name,
                 "price_rm": msrp_val,
                 "msrp_rm": msrp_val,
                 "data_status": "REFERENCE_ONLY",
                 "is_available": False,
+                "is_live_price": False,
                 "best_platform": None,
                 "price_source": "Reference Identity (Non-Purchasable)",
+                "sample_count": 0,
                 "shopee_link": None,
                 "lazada_link": None,
                 "is_purchasable": False,
@@ -1695,7 +2098,7 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
             })
         else:
             purchasable_count += 1
-            p_details = resolve_price_details(model_id, catalog_price, price_map)
+            p_details = resolve_price_details(component_id, catalog_price, price_map)
             if p_details["is_live_price"]:
                 live_count += 1
             purchasable_total_rm += p_details["price"]
@@ -1703,13 +2106,16 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
 
             components_list.append({
                 "category": category,
+                "component_id": component_id,
                 "name": name,
                 "price_rm": round(float(p_details["price"]), 2),
                 "msrp_rm": msrp_val,
                 "data_status": p_details["data_status"],
-                "is_available": p_details["is_available"],
+                "is_available": bool(p_details["is_available"]),
+                "is_live_price": bool(p_details["is_live_price"]),
                 "best_platform": p_details["best_platform"],
                 "price_source": p_details["platform"],
+                "sample_count": int(p_details.get("sample_count", 0) or 0),
                 "shopee_link": f"https://shopee.com.my/search?keyword={encoded}",
                 "lazada_link": f"https://www.lazada.com.my/catalog/?q={encoded}",
                 "is_purchasable": True,
@@ -1726,8 +2132,8 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
     else:
         bom_pricing_source = "Catalog MSRP Fallback"
 
-    # 6. Assemble receipt payload
-    return JSONResponse(content={
+    # 6. Assemble receipt payload validated against BomExportResponse
+    return {
         "report_title": "EcoBuild System Configuration Bill of Materials",
         "workload_target": f"{request.game_name} ({request.resolution})",
         "has_reference_only_components": has_reference_only,
@@ -1747,12 +2153,7 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
             ),
             "bottleneck_loss_pct": engine_result.get("bottleneck_severity_pct"),
         },
-        "compatibility": {
-            "overall_status": compat["overall_status"],
-            "is_compatible": compat["is_compatible"],
-            "counts": compat["counts"],
-            "checks": compat["checks"],
-        },
+        "compatibility": _build_compatibility_summary(compat),
         "warnings": warnings,
         "financials": {
             "total_cost_rm": round(float(purchasable_total_rm), 2),
@@ -1765,11 +2166,11 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
             "currency": "MYR"
         },
         "components": components_list
-    })
+    }
 
 @app.post("/analytics/visit")
 async def record_silent_visit(request: Request, db: Session = Depends(get_db)):
-    """Silently tracks incoming visits for developer telemetry."""
+    """Tracks incoming visits for developer telemetry without silently hiding DB errors."""
     try:
         client_ip = request.headers.get("x-forwarded-for", request.client.host if request.client else "unknown")
         ip_hash = hashlib.sha256(client_ip.encode()).hexdigest()[:16]
@@ -1777,8 +2178,10 @@ async def record_silent_visit(request: Request, db: Session = Depends(get_db)):
         new_visit = models.VisitorStat(page_visited=path[:50], ip_hash=ip_hash)
         db.add(new_visit)
         db.commit()
-    except Exception as e:
-        print(f"[Analytics Note] {e}")
+    except Exception:
+        db.rollback()
+        logger.exception("[Analytics] Failed to persist visit telemetry.")
+        raise HTTPException(status_code=503, detail="Visit telemetry could not be recorded.")
     return {"status": "ok"}
 
 @app.get("/admin/dashboard")
@@ -1869,54 +2272,36 @@ def enrich_catalog_items(items, id_attr, db: Session, canonical_model_map: Optio
     for item in items:
         item_id = getattr(item, id_attr)
         details = resolve_price_details(item_id, item.price, price_map)
-        item_dict = {c.name: getattr(item, c.name) for c in item.__table__.columns}
-        item_dict["price"] = float(item.price)
-        item_dict["msrp"] = float(item.price)
-        item_dict["market_price"] = details["price"]
-        item_dict["is_available"] = details["is_available"]
-        item_dict["is_live_price"] = details["is_live_price"]
-        item_dict["data_status"] = details.get("data_status", "UNAVAILABLE")
-        item_dict["platform"] = details["platform"]
-        item_dict["best_platform"] = details["best_platform"]
-        item_dict["sample_count"] = details.get("sample_count", 0)
-        if canonical_model_map is not None:
-            mid = getattr(item, "model_id", None)
-            c_model = canonical_model_map.get(mid) if mid else None
-            if c_model is not None and getattr(c_model, "base_score", None):
-                item_dict["canonical_base_score"] = int(c_model.base_score)
-                item_dict["canonical_model_name"] = getattr(c_model, "name", None)
-                item_dict["score_source"] = "canonical"
-            else:
-                item_dict["canonical_base_score"] = int(getattr(item, "base_score", 0) or 0)
-                item_dict["canonical_model_name"] = None
-                item_dict["score_source"] = "product_fallback"
-        result.append(item_dict)
+        result.append(
+            _serialize_catalog_item(item, details, canonical_model_map=canonical_model_map)
+        )
     return result
 
-@app.get("/cpus")
+@app.get("/cpus", response_model=List[schemas.CPUProductResponse])
 def get_cpus(db: Session = Depends(get_db)):
     items = db.query(models.CPU).filter(models.CPU.is_reference_only == False).all()
     cpu_model_map = {m.model_id: m for m in db.query(models.CPUModel).all()}
     return enrich_catalog_items(items, "cpu_id", db, canonical_model_map=cpu_model_map)
 
-@app.get("/gpus")
+@app.get("/gpus", response_model=List[schemas.GPUProductResponse])
 def get_gpus(db: Session = Depends(get_db)):
     items = db.query(models.GPU).filter(models.GPU.is_reference_only == False).all()
     gpu_model_map = {m.model_id: m for m in db.query(models.GPUModel).all()}
     return enrich_catalog_items(items, "gpu_id", db, canonical_model_map=gpu_model_map)
 
-@app.get("/gpu-models")
+@app.get("/gpu-models", response_model=List[schemas.GPUModelResponse])
 def get_gpu_models(db: Session = Depends(get_db)):
-    return db.query(models.GPUModel).all()
+    rows = db.query(models.GPUModel).all()
+    return [schemas.GPUModelResponse.model_validate(m) for m in rows]
 
-@app.get("/gpu-models/{model_id}")
+@app.get("/gpu-models/{model_id}", response_model=schemas.GPUModelResponse)
 def get_gpu_model_by_id(model_id: str, db: Session = Depends(get_db)):
     model = db.query(models.GPUModel).filter(models.GPUModel.model_id == model_id).first()
     if not model:
         raise HTTPException(status_code=404, detail=f"GPU model '{model_id}' not found")
-    return model
+    return schemas.GPUModelResponse.model_validate(model)
 
-@app.get("/gpu-models/{model_id}/products")
+@app.get("/gpu-models/{model_id}/products", response_model=List[schemas.GPUProductResponse])
 def get_gpu_products_by_model(model_id: str, db: Session = Depends(get_db)):
     model = db.query(models.GPUModel).filter(models.GPUModel.model_id == model_id).first()
     if not model:
@@ -1927,18 +2312,19 @@ def get_gpu_products_by_model(model_id: str, db: Session = Depends(get_db)):
     ).all()
     return enrich_catalog_items(items, "gpu_id", db, canonical_model_map={model_id: model})
 
-@app.get("/cpu-models")
+@app.get("/cpu-models", response_model=List[schemas.CPUModelResponse])
 def get_cpu_models(db: Session = Depends(get_db)):
-    return db.query(models.CPUModel).all()
+    rows = db.query(models.CPUModel).all()
+    return [schemas.CPUModelResponse.model_validate(m) for m in rows]
 
-@app.get("/cpu-models/{model_id}")
+@app.get("/cpu-models/{model_id}", response_model=schemas.CPUModelResponse)
 def get_cpu_model_by_id(model_id: str, db: Session = Depends(get_db)):
     model = db.query(models.CPUModel).filter(models.CPUModel.model_id == model_id).first()
     if not model:
         raise HTTPException(status_code=404, detail=f"CPU model '{model_id}' not found")
-    return model
+    return schemas.CPUModelResponse.model_validate(model)
 
-@app.get("/cpu-models/{model_id}/products")
+@app.get("/cpu-models/{model_id}/products", response_model=List[schemas.CPUProductResponse])
 def get_cpu_products_by_model(model_id: str, db: Session = Depends(get_db)):
     model = db.query(models.CPUModel).filter(models.CPUModel.model_id == model_id).first()
     if not model:
@@ -1949,31 +2335,31 @@ def get_cpu_products_by_model(model_id: str, db: Session = Depends(get_db)):
     ).all()
     return enrich_catalog_items(items, "cpu_id", db, canonical_model_map={model_id: model})
 
-@app.get("/motherboards")
+@app.get("/motherboards", response_model=List[schemas.MotherboardProductResponse])
 def get_motherboards(db: Session = Depends(get_db)): 
     return enrich_catalog_items(db.query(models.Motherboard).all(), "mobo_id", db)
 
-@app.get("/coolers")
+@app.get("/coolers", response_model=List[schemas.CoolerProductResponse])
 def get_coolers(db: Session = Depends(get_db)): 
     return enrich_catalog_items(db.query(models.Cooler).all(), "cooler_id", db)
 
-@app.get("/cases")
+@app.get("/cases", response_model=List[schemas.CaseProductResponse])
 def get_cases(db: Session = Depends(get_db)): 
     return enrich_catalog_items(db.query(models.Case).all(), "case_id", db)
 
-@app.get("/rams")
+@app.get("/rams", response_model=List[schemas.RAMProductResponse])
 def get_rams(db: Session = Depends(get_db)): 
     return enrich_catalog_items(db.query(models.RAM).all(), "ram_id", db)
 
-@app.get("/storages")
+@app.get("/storages", response_model=List[schemas.StorageProductResponse])
 def get_storages(db: Session = Depends(get_db)): 
     return enrich_catalog_items(db.query(models.Storage).all(), "storage_id", db)
 
-@app.get("/psus")
+@app.get("/psus", response_model=List[schemas.PSUProductResponse])
 def get_psus(db: Session = Depends(get_db)): 
     return enrich_catalog_items(db.query(models.PSU).all(), "psu_id", db)
 
-@app.get("/evaluation/metrics")
+@app.get("/evaluation/metrics", response_model=schemas.EvaluationMetricsResponse)
 def get_evaluation_metrics(db: Session = Depends(get_db)):
     """
     Single source of truth for calibration and evaluation metrics.

@@ -221,8 +221,7 @@ class TestPhase1ReferenceOnlyProtection:
             resolution="1080p",
             ambient_temp=30.0
         )
-        resp = export_bill_of_materials(req, db=db_session)
-        body = json.loads(resp.body)
+        body = export_bill_of_materials(req, db=db_session)
 
         assert body["has_reference_only_components"] is True
         gpu_item = next(c for c in body["components"] if c["category"] == "Graphics Card")

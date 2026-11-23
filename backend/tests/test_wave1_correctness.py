@@ -139,11 +139,8 @@ class TestWave1SoftwareCorrectness:
         req_dual = _get_valid_request(ram_id="ddr4_16gb")
         req_single = _get_valid_request(ram_id="ddr4_8gb_single")
 
-        resp_dual = export_bill_of_materials(req_dual, db=db_session)
-        resp_single = export_bill_of_materials(req_single, db=db_session)
-
-        bom_dual = json.loads(resp_dual.body.decode("utf-8"))
-        bom_single = json.loads(resp_single.body.decode("utf-8"))
+        bom_dual = export_bill_of_materials(req_dual, db=db_session)
+        bom_single = export_bill_of_materials(req_single, db=db_session)
 
         assert bom_single["system_telemetry"]["predicted_fps"] < bom_dual["system_telemetry"]["predicted_fps"]
 

@@ -17,6 +17,7 @@ import Energy from "./pages/Energy";
 import {
   API_STATUS,
   checkBackendHealth,
+  extractApiErrorMessage,
   resolveSimulationTransition,
 } from "./utils/uiStateHelpers";
 
@@ -94,7 +95,12 @@ function App() {
             signal: controller.signal,
           });
           if (!res.ok) {
-            const err = new Error(`Catalog endpoint ${endpoints[type]} returned HTTP ${res.status}`);
+            const errJson = await res.json().catch(() => null);
+            const msg = extractApiErrorMessage(
+              errJson,
+              `Catalog endpoint ${endpoints[type]} returned HTTP ${res.status}`
+            );
+            const err = new Error(msg);
             err.httpStatus = res.status;
             throw err;
           }
@@ -179,9 +185,12 @@ function App() {
           );
           setApiStatus(API_STATUS.CONNECTED);
         } else {
-          const errJson = await response.json().catch(() => ({}));
+          const errJson = await response.json().catch(() => null);
           if (isCancelled) return;
-          const detail = errJson.detail || `Simulation request failed (HTTP ${response.status})`;
+          const detail = extractApiErrorMessage(
+            errJson,
+            `Simulation request failed (HTTP ${response.status})`
+          );
           setSimState((prev) =>
             resolveSimulationTransition(prev, { type: "error", error: detail })
           );

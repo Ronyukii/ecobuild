@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  extractApiErrorMessage,
   formatPricingPresentation,
   getCompatibilityPresentation,
   resolveOptimizationTransition,
@@ -59,8 +60,8 @@ export default function Optimize({
       });
 
       if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.detail || `Server returned HTTP ${res.status}`);
+        const errJson = await res.json().catch(() => null);
+        throw new Error(extractApiErrorMessage(errJson, `Server returned HTTP ${res.status}`));
       }
 
       const data = await res.json();
@@ -433,7 +434,7 @@ export default function Optimize({
                   <h4 className="font-bold text-slate-800 uppercase tracking-wider text-[11px] mb-1">
                     2. Combinatorial Search Space Pruning
                   </h4>
-                  <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-center">
+                  <div className="grid grid-cols-2 md:grid-cols-5 gap-2 text-center">
                     <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
                       <span className="text-[10px] text-slate-400 block font-bold">Search Space</span>
                       <span className="text-sm font-black text-slate-800 font-mono">
@@ -454,13 +455,24 @@ export default function Optimize({
                     </div>
                     <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
                       <span className="text-[10px] text-slate-400 block font-bold">
-                        Clearance Conflicts
+                        Physical Clearance
                       </span>
                       <span className="text-sm font-black text-red-600 font-mono">
                         {
                           optimizedResult.optimizer_telemetry?.search_space_pruning
                             ?.pruned_by_physical_clearance
                         }
+                      </span>
+                    </div>
+                    <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
+                      <span className="text-[10px] text-slate-400 block font-bold">
+                        All Compat Gates
+                      </span>
+                      <span className="text-sm font-black text-rose-700 font-mono">
+                        {optimizedResult.optimizer_telemetry?.search_space_pruning
+                          ?.pruned_by_compatibility_total ??
+                          optimizedResult.optimizer_telemetry?.search_space_pruning
+                            ?.pruned_by_physical_clearance}
                       </span>
                     </div>
                     <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
@@ -493,6 +505,21 @@ export default function Optimize({
                     )}
                   </ul>
                 </div>
+
+                {optimizedResult.optimizer_telemetry?.assumptions_and_disclosures?.length > 0 && (
+                  <div>
+                    <h4 className="font-bold text-slate-800 uppercase tracking-wider text-[11px] mb-1">
+                      4. Assumptions &amp; Verification Disclosures
+                    </h4>
+                    <ul className="space-y-1 p-3 bg-amber-50/70 rounded-xl border border-amber-200 text-[11px] text-amber-900">
+                      {optimizedResult.optimizer_telemetry.assumptions_and_disclosures.map(
+                        (note, idx) => (
+                          <li key={idx}>• {note}</li>
+                        )
+                      )}
+                    </ul>
+                  </div>
+                )}
               </div>
             )}
           </div>

@@ -85,8 +85,7 @@ def test_export_bom_omits_fabricated_telemetry_defaults_when_missing(mem_db, mon
         resolution="1080p",
         ambient_temp=30.0,
     )
-    response = app_main.export_bill_of_materials(request=req, db=mem_db)
-    payload = json.loads(response.body.decode("utf-8"))
+    payload = app_main.export_bill_of_materials(request=req, db=mem_db)
     tel = payload["system_telemetry"]
 
     assert tel["frametime_stability_pct"] is None

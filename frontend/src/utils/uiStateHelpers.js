@@ -35,6 +35,84 @@ export function toPositiveFiniteNumber(value) {
   return parsed !== null && parsed > 0 ? parsed : null;
 }
 
+function _formatApiErrorItem(item, depth = 0) {
+  if (item === null || item === undefined || depth > 3) {
+    return "";
+  }
+  if (typeof item === "string") {
+    return item.trim();
+  }
+  if (typeof item === "number" || typeof item === "boolean") {
+    return String(item);
+  }
+  if (Array.isArray(item)) {
+    const parts = item.map((sub) => _formatApiErrorItem(sub, depth + 1)).filter(Boolean);
+    return parts.join("; ");
+  }
+  if (typeof item === "object") {
+    if (typeof item.msg === "string" && item.msg.trim()) {
+      const locParts = Array.isArray(item.loc)
+        ? item.loc
+            .filter((seg) => seg !== "body" && seg !== null && seg !== undefined && seg !== "")
+            .map((seg) => String(seg))
+        : [];
+      return locParts.length > 0 ? `${locParts.join(".")}: ${item.msg.trim()}` : item.msg.trim();
+    }
+    for (const key of ["message", "error", "reason", "detail"]) {
+      if (item[key] !== undefined && item[key] !== null) {
+        const formatted = _formatApiErrorItem(item[key], depth + 1);
+        if (formatted) return formatted;
+      }
+    }
+    const primitiveEntries = Object.entries(item)
+      .filter(
+        ([k, v]) =>
+          k !== "input" &&
+          (typeof v === "string" || typeof v === "number" || typeof v === "boolean") &&
+          String(v).trim() !== ""
+      )
+      .map(([k, v]) => `${k}: ${String(v).trim()}`);
+    return primitiveEntries.join(", ");
+  }
+  return "";
+}
+
+export function extractApiErrorMessage(payload, fallbackMessage = "Request failed.") {
+  const safeFallback =
+    typeof fallbackMessage === "string" && fallbackMessage.trim()
+      ? fallbackMessage.trim()
+      : "Request failed.";
+
+  if (payload === null || payload === undefined) {
+    return safeFallback;
+  }
+
+  let candidate = payload;
+  if (typeof payload === "object" && !Array.isArray(payload)) {
+    if (Object.prototype.hasOwnProperty.call(payload, "detail")) {
+      candidate = payload.detail;
+    } else if (payload.message !== undefined) {
+      candidate = payload.message;
+    } else if (payload.error !== undefined) {
+      candidate = payload.error;
+    }
+  }
+
+  if (
+    candidate === null ||
+    candidate === undefined ||
+    (typeof candidate !== "string" && typeof candidate !== "object")
+  ) {
+    return safeFallback;
+  }
+
+  const formatted = _formatApiErrorItem(candidate);
+  if (!formatted || formatted === "[object Object]") {
+    return safeFallback;
+  }
+  return formatted;
+}
+
 export async function checkBackendHealth(backendUrl, fetchImpl = fetch) {
   if (typeof fetchImpl !== "function") {
     return API_STATUS.UNAVAILABLE;

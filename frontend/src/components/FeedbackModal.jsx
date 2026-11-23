@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { extractApiErrorMessage } from "../utils/uiStateHelpers";
 
 export default function FeedbackModal({ isOpen, onClose, currentBuild, backendUrl }) {
   const [category, setCategory] = useState("Bug");
@@ -42,7 +43,12 @@ export default function FeedbackModal({ isOpen, onClose, currentBuild, backendUr
         body: formData,
       });
 
-      if (!res.ok) throw new Error("Failed to submit feedback");
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(
+          extractApiErrorMessage(errData, `Failed to submit feedback (HTTP ${res.status})`)
+        );
+      }
       setSubmitSuccess(true);
       setTimeout(() => {
         setSubmitSuccess(false);
@@ -50,7 +56,7 @@ export default function FeedbackModal({ isOpen, onClose, currentBuild, backendUr
       }, 2200);
     } catch (err) {
       console.error(err);
-      alert("Submission error. Please make sure the backend is reachable.");
+      alert(err?.message || "Submission error. Please make sure the backend is reachable.");
     } finally {
       setIsSubmitting(false);
     }

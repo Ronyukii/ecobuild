@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { GAMES, RESOLUTIONS } from "../constants";
 import EmbeddedValidationSection from "../components/EmbeddedValidationSection";
 import {
+  extractApiErrorMessage,
   formatPricingPresentation,
   formatPsuDimensions,
   getCompatibilityPresentation,
@@ -76,8 +77,10 @@ export default function Builder({
       });
 
       if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.detail || `Server returned HTTP ${response.status}`);
+        const errData = await response.json().catch(() => null);
+        throw new Error(
+          extractApiErrorMessage(errData, `Server returned HTTP ${response.status}`)
+        );
       }
 
       const data = await response.json();
