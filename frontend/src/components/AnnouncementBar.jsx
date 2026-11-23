@@ -1,32 +1,41 @@
 import { useState } from "react";
+import { API_STATUS, getAnnouncementStatusBadge } from "../utils/uiStateHelpers";
 
-export default function AnnouncementBar() {
+export default function AnnouncementBar({ apiStatus = API_STATUS.CHECKING }) {
   const [isVisible, setIsVisible] = useState(() => {
+    if (typeof sessionStorage === "undefined") return true;
     return sessionStorage.getItem("ecobuild_announcement_closed") !== "true";
   });
 
   if (!isVisible) return null;
 
+  const badge = getAnnouncementStatusBadge(apiStatus);
+
   const handleDismiss = () => {
     setIsVisible(false);
-    sessionStorage.setItem("ecobuild_announcement_closed", "true");
+    if (typeof sessionStorage !== "undefined") {
+      sessionStorage.setItem("ecobuild_announcement_closed", "true");
+    }
   };
 
   return (
     <div className="bg-slate-900 text-slate-200 border-b border-slate-800 text-[11px] py-2 px-4 relative z-50">
       <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 pr-6 text-center sm:text-left">
         <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
-          <span className="inline-flex items-center gap-1 bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 px-2 py-0.5 rounded-full font-bold text-[10px]">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-            LIVE SYSTEM
+          <span
+            data-api-status={badge.status}
+            className={`inline-flex items-center gap-1 border px-2 py-0.5 rounded-full font-bold text-[10px] ${badge.badgeClass}`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full ${badge.dotClass}`}></span>
+            {badge.label}
           </span>
           <span>
-            <strong>Active High-Speed Hours:</strong> 08:00 – 23:30 MYT (GMT+8) • Off-peak visits (00:00 – 07:59) may experience a ~30s cloud warm-up.
+            <strong>Hosted Cold Starts:</strong> Off-peak cloud visits (00:00 – 07:59 MYT) may experience a ~30s backend warm-up.
           </span>
         </div>
 
         <div className="flex items-center gap-3 text-slate-400 text-[10px]">
-          <span>🔄 <strong>Daily Price Sync:</strong> 02:00 AM MYT (Shopee & Lazada)</span>
+          <span>🔄 <strong>Scheduled Price Refresh:</strong> 02:00 MYT (when available; MSRP fallback otherwise)</span>
         </div>
       </div>
 

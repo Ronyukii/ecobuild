@@ -9,13 +9,13 @@ export default function Home() {
           Pre-Purchase Decision Support System
         </span>
         <h2 className="text-4xl sm:text-5xl font-black text-slate-900 tracking-tight leading-tight">
-          Simulate PC Performance & Thermals <br />
+          Simulate PC Performance &amp; Thermals <br />
           <span className="text-emerald-600">Before You Spend a Ringgit.</span>
         </h2>
         <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
-          EcoBuild eliminates custom PC guesswork. We combine real-time Malaysian market scraping 
-          (Shopee & Lazada) with predictive FPS heuristics and thermal equilibrium modeling to 
-          ensure maximum performance-per-Ringgit without overheating.
+          EcoBuild is a Malaysian-market PC-building Decision Support System combining scheduled
+          marketplace price lookups (with catalog MSRP fallbacks), heuristic FPS estimation, and
+          analytical thermal modeling to evaluate performance-per-Ringgit before purchasing.
         </p>
         <div className="flex flex-wrap items-center justify-center gap-4 pt-2">
           <Link
@@ -38,21 +38,26 @@ export default function Home() {
           <div className="text-2xl">⚡</div>
           <h3 className="font-bold text-slate-900 text-base">Heuristic FPS Prediction</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Calculates CPU-GPU synergy and resolution modifiers to estimate in-game frame rates before purchase.
+            Calculates CPU-GPU frame-time balance and resolution scaling to estimate in-game frame
+            rates before purchase.
           </p>
         </div>
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <div className="text-2xl">🌡️</div>
-          <h3 className="font-bold text-slate-900 text-base">TDP Thermal Balancing</h3>
+          <h3 className="font-bold text-slate-900 text-base">Analytical Thermal Modeling</h3>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Estimates operating temperature under tropical Malaysian ambient conditions (30°C) to alert against throttling.
+            Estimates theoretical operating temperatures under tropical Malaysian ambient conditions
+            (30°C) using a Lumped-Element Thermal Model.
           </p>
         </div>
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <div className="text-2xl">🎯</div>
-          <h3 className="font-bold text-slate-900 text-base">0-1 Knapsack Optimization</h3>
+          <h3 className="font-bold text-slate-900 text-base">
+            Branch-and-Bound Build Optimization
+          </h3>
           <p className="text-xs text-slate-500 leading-relaxed">
-            Input your budget ceiling and let the algorithm synthesize the highest-performing compatible parts list.
+            Input your budget ceiling or natural-language request and let the constrained solver
+            search compatible hardware combinations.
           </p>
         </div>
       </section>

@@ -1,11 +1,41 @@
 import "react";
 import { Link } from "react-router-dom";
+import { buildDiagnosticsViewModel } from "../utils/uiStateHelpers";
 
-export default function Diagnostics({ build, db, result, ambientTemp = 30 }) {
+export default function Diagnostics({
+  build = {},
+  db = {},
+  result = null,
+  ambientTemp = 30,
+  simulationStatus = "idle",
+  simulationError = null,
+}) {
   const cpu = db.cpu?.[build.cpu] || {};
   const gpu = db.gpu?.[build.gpu] || {};
   const cooler = db.cooler?.[build.cooler] || {};
   const cs = db.case?.[build.case] || {};
+
+  const cpuName = cpu.name || build.cpu || "Selected CPU";
+  const gpuName = gpu.name || build.gpu || "Selected GPU";
+  const coolerName = cooler.name || build.cooler || "Selected Cooler";
+  const caseName = cs.name || build.case || "Selected Case";
+
+  const vm = buildDiagnosticsViewModel(result);
+
+  const bottleneckBadgeClass = !vm.bottleneckStatus
+    ? "bg-slate-100 text-slate-600"
+    : vm.bottleneckPct !== null && vm.bottleneckPct > 0
+      ? "bg-red-100 text-red-700"
+      : "bg-emerald-100 text-emerald-700";
+
+  const thermalBadgeClass =
+    vm.thermalTone === "red"
+      ? "bg-red-100 text-red-700"
+      : vm.thermalTone === "amber"
+        ? "bg-amber-100 text-amber-800"
+        : vm.thermalTone === "emerald"
+          ? "bg-emerald-100 text-emerald-700"
+          : "bg-slate-100 text-slate-600";
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-8 space-y-6">
@@ -13,7 +43,7 @@ export default function Diagnostics({ build, db, result, ambientTemp = 30 }) {
         <div>
           <h2 className="text-2xl font-extrabold text-slate-900">Explainable Hardware Diagnostics</h2>
           <p className="text-xs text-slate-500">
-            MCDM Physics Feedback Loop • Ambient Baseline: {ambientTemp}°C
+            Analytical Heuristic &amp; LETM Telemetry • Ambient Baseline: {ambientTemp}°C
           </p>
         </div>
         <Link
@@ -24,76 +54,118 @@ export default function Diagnostics({ build, db, result, ambientTemp = 30 }) {
         </Link>
       </div>
 
+      {simulationError && (
+        <div className="bg-red-50 border border-red-200 text-red-700 rounded-2xl p-4 text-xs space-y-1">
+          <p className="font-bold">Simulation Request Failed — Diagnostics Unavailable</p>
+          <p>{simulationError}</p>
+        </div>
+      )}
+
+      {!simulationError && !result && (
+        <div className="bg-slate-100 border border-slate-200 text-slate-700 rounded-2xl p-4 text-xs">
+          {simulationStatus === "loading"
+            ? "Running hardware simulation for the current configuration..."
+            : "Diagnostic telemetry is unavailable until a valid simulation completes."}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        
         {/* CPU-GPU Pipeline Synergy Card */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 hover:shadow-md transition">
           <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-            <h3 className="font-bold text-sm text-slate-900">
-              CPU-GPU Pipeline Synergy
-            </h3>
-            <span className={`text-xs font-bold px-2 py-0.5 rounded ${result?.bottleneck_percentage > 0 ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
-              {result?.bottleneck_status || "Balanced"}
+            <h3 className="font-bold text-sm text-slate-900">CPU-GPU Pipeline Synergy</h3>
+            <span className={`text-xs font-bold px-2 py-0.5 rounded ${bottleneckBadgeClass}`}>
+              {vm.bottleneckStatus ?? "Unavailable"}
             </span>
           </div>
 
           <div className="space-y-1">
             <div className="flex justify-between text-xs font-semibold text-slate-500">
               <span>GPU Pipeline Saturation</span>
-              <span>{Math.round(100 - (result?.bottleneck_percentage || 0))}%</span>
+              <span>{vm.gpuSaturationPct !== null ? `${vm.gpuSaturationPct}%` : "Unavailable"}</span>
             </div>
             <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden">
-              <div 
-                className={`h-full ${result?.bottleneck_percentage > 0 ? 'bg-red-500' : 'bg-emerald-500'} transition-all duration-700`} 
-                style={{ width: `${Math.max(10, 100 - (result?.bottleneck_percentage || 0))}%` }}>
-              </div>
+              <div
+                className={`h-full ${
+                  vm.gpuSaturationPct === null
+                    ? "bg-slate-300"
+                    : vm.bottleneckPct > 0
+                      ? "bg-red-500"
+                      : "bg-emerald-500"
+                } transition-all duration-700`}
+                style={{
+                  width:
+                    vm.gpuSaturationPct !== null ? `${Math.max(10, vm.gpuSaturationPct)}%` : "0%",
+                }}
+              ></div>
             </div>
           </div>
 
           <div className="bg-slate-50 p-3 rounded-lg border border-slate-100 text-xs text-slate-600 space-y-1">
             <p>
-              <strong>Frametime Stability:</strong> {result?.frametime_stability_pct ?? 75}%
+              <strong>Frametime Stability:</strong>{" "}
+              {vm.frametimeStabilityPct !== null ? `${vm.frametimeStabilityPct}%` : "Unavailable"}
             </p>
             <p>
-              {result?.bottleneck_percentage > 0
-                ? `${cpu.name} creates a ${result.bottleneck_percentage}% bottleneck on ${gpu.name}. 1% low framerate drops to ${result?.fps_1pct_low || "--"} FPS, causing intermittent micro-stutters.`
-                : `Balanced throughput: ${cpu.name} consistently feeds frame queues to ${gpu.name} without pipeline starving.`}
+              {!result || vm.bottleneckPct === null
+                ? "Pipeline synergy and 1% low stability cannot be evaluated until a valid simulation completes."
+                : vm.bottleneckPct > 0
+                  ? `${cpuName} creates an estimated ${vm.bottleneckPct}% bottleneck on ${gpuName}. Estimated 1% low framerate drops to ${vm.fps1pctLow !== null ? `${vm.fps1pctLow} FPS` : "Unavailable"}.`
+                  : `Balanced throughput estimate: ${cpuName} keeps frame queues supplied for ${gpuName}.`}
             </p>
           </div>
         </div>
 
-        {/* Dual-Chamber Thermal Headroom Card */}
+        {/* Analytical Thermal Headroom Card */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4 hover:shadow-md transition">
           <div className="flex justify-between items-center border-b border-slate-100 pb-3">
-            <h3 className="font-bold text-sm text-slate-900">
-              Dual Thermal Headroom
-            </h3>
-            <span className={`text-xs font-bold px-2 py-0.5 rounded ${result?.thermal_status?.includes("THROTTLING") ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>
-              {result?.thermal_status || "Stable"}
+            <div>
+              <h3 className="font-bold text-sm text-slate-900">Dual Thermal Headroom</h3>
+              <span className="text-[10px] font-medium text-slate-400">
+                Analytical LETM Estimate (Not Measured)
+              </span>
+            </div>
+            <span className={`text-xs font-bold px-2 py-0.5 rounded ${thermalBadgeClass}`}>
+              {vm.thermalStatus ?? "Unavailable"}
             </span>
           </div>
 
           <div className="space-y-1">
             <div className="flex justify-between text-xs font-semibold text-slate-500">
-              <span>CPU Temp / Throttle Ceiling</span>
-              <span>{Math.round(result?.cpu_temp_c || 45)}°C / 90°C</span>
+              <span>Estimated CPU Temp / Throttle Ceiling</span>
+              <span>
+                {vm.cpuTempC !== null ? `${Math.round(vm.cpuTempC)}°C / 90°C` : "Unavailable / 90°C"}
+              </span>
             </div>
             <div className="w-full bg-slate-100 h-2.5 rounded-full overflow-hidden relative">
-              <div 
-                className={`h-full ${result?.cpu_temp_c > 90 ? 'bg-red-500' : 'bg-amber-500'} transition-all duration-700`} 
-                style={{ width: `${Math.min(100, ((result?.cpu_temp_c || 45) / 100) * 100)}%` }}>
-              </div>
+              <div
+                className={`h-full ${
+                  vm.cpuTempC === null
+                    ? "bg-slate-300"
+                    : vm.cpuTempC > 90
+                      ? "bg-red-500"
+                      : "bg-amber-500"
+                } transition-all duration-700`}
+                style={{
+                  width: vm.cpuTempC !== null ? `${Math.min(100, (vm.cpuTempC / 100) * 100)}%` : "0%",
+                }}
+              ></div>
             </div>
           </div>
 
           <div className="bg-slate-50 p-3 rounded-lg border border-slate-100 text-xs text-slate-600 space-y-1">
             <p>
-              <strong>GPU Temp:</strong> {Math.round(result?.gpu_temp_c || 50)}°C • <strong>Internal Case Air:</strong> {Math.round(result?.case_internal_temp_c || 35)}°C
+              <strong>GPU Temp (Est.):</strong>{" "}
+              {vm.gpuTempC !== null ? `${Math.round(vm.gpuTempC)}°C` : "Unavailable"} •{" "}
+              <strong>Internal Case Air (Est.):</strong>{" "}
+              {vm.caseInternalTempC !== null ? `${Math.round(vm.caseInternalTempC)}°C` : "Unavailable"}
             </p>
             <p>
-              {result?.cpu_temp_c > 90 || result?.gpu_temp_c > 86 || String(result?.thermal_status || "").includes("THROTTLING")
-                ? `Critical (${result?.thermal_status || "Thermal Warning"}): Elevated CPU (${Math.round(result?.cpu_temp_c || 0)}°C) or GPU (${Math.round(result?.gpu_temp_c || 0)}°C) junction temperature under ${cooler.name} in ${cs.name} at ${ambientTemp}°C ambient.`
-                : `Thermal safety verified: Adequate convection headroom maintained inside ${cs.name}.`}
+              {vm.cpuTempC === null || vm.gpuTempC === null
+                ? "Analytical temperature estimates are unavailable because simulation thermal telemetry is missing."
+                : vm.isThermalWarning
+                  ? `Thermal Alert (${vm.thermalStatus}): Analytical estimate indicates elevated CPU (${Math.round(vm.cpuTempC)}°C) or GPU (${Math.round(vm.gpuTempC)}°C) temperature under ${coolerName} in ${caseName} at ${ambientTemp}°C ambient.`
+                  : `Analytical estimate within limits: LETM convection model projects temperatures below throttle ceilings inside ${caseName} at ${ambientTemp}°C ambient (not physically measured).`}
             </p>
           </div>
         </div>
@@ -101,18 +173,12 @@ export default function Diagnostics({ build, db, result, ambientTemp = 30 }) {
         {/* VRAM Capacity & Texture Memory Card */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3 md:col-span-2">
           <div className="flex justify-between items-center border-b border-slate-100 pb-2">
-            <h3 className="font-bold text-sm text-slate-900">
-              Video Memory (VRAM) Assessment
-            </h3>
-            <span className={`text-xs font-bold px-2 py-0.5 rounded ${result?.vram_status?.includes("Deficit") ? "bg-amber-100 text-amber-800" : "bg-emerald-100 text-emerald-800"}`}>
-              {result?.vram_status || "Optimal"}
+            <h3 className="font-bold text-sm text-slate-900">Video Memory (VRAM) Assessment</h3>
+            <span className={`text-xs font-bold px-2 py-0.5 rounded ${vm.vramAssessment.badgeClass}`}>
+              {vm.vramAssessment.label}
             </span>
           </div>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            {result?.vram_status?.includes("Deficit")
-              ? `Warning: This configuration exceeds your GPU's local video buffer. High-resolution texture paging over the PCIe bus will lower 1% low frame consistency.`
-              : `Your GPU's VRAM buffer is adequate for rendering assets without PCIe texture thrashing.`}
-          </p>
+          <p className="text-xs text-slate-600 leading-relaxed">{vm.vramAssessment.detail}</p>
         </div>
 
         {/* Analytical Thermal Model (LETM) Disclosure Card */}
@@ -122,10 +188,13 @@ export default function Diagnostics({ build, db, result, ambientTemp = 30 }) {
             <p className="font-semibold text-slate-700">Analytical Thermal Model Disclosure</p>
           </div>
           <p className="leading-relaxed">
-            Operating and exhaust temperatures are calculated using an analytical Lumped-Element Thermal Model (LETM) calibrated against manufacturer TDP ratings, cooler rated thermal capacities, and chassis airflow constants at a {ambientTemp}°C tropical ambient. These values represent an uncalibrated analytical heuristic and have not been empirically validated against physical laboratory thermocouple measurements.
+            Operating and exhaust temperatures are theoretical estimates calculated using an analytical
+            Lumped-Element Thermal Model (LETM) from manufacturer TDP ratings, cooler rated thermal
+            capacities, and chassis airflow constants at a {ambientTemp}°C tropical ambient. They are
+            not physical thermocouple measurements and have not been empirically calibrated in a
+            thermal chamber.
           </p>
         </div>
-
       </div>
     </div>
   );

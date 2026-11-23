@@ -1,8 +1,11 @@
 import "react";
 import { Link, useLocation } from "react-router-dom";
+import { API_STATUS, getNavigationApiBadge, toFiniteNumber } from "../utils/uiStateHelpers";
 
-export default function Navigation({ result }) {
+export default function Navigation({ result, apiStatus = API_STATUS.CHECKING }) {
   const location = useLocation();
+  const badge = getNavigationApiBadge(apiStatus);
+  const totalPrice = toFiniteNumber(result?.total_price_rm);
 
   const navLinks = [
     { name: "Overview", path: "/" },
@@ -10,7 +13,7 @@ export default function Navigation({ result }) {
     { name: "Auto-Optimizer", path: "/optimize" },
     { name: "Hardware Catalog", path: "/catalog" },
     { name: "Diagnostics", path: "/diagnostics" },
-    { name: "TNB & Energy", path: "/energy" }
+    { name: "TNB & Energy", path: "/energy" },
   ];
 
   return (
@@ -22,7 +25,7 @@ export default function Navigation({ result }) {
           </div>
           <div>
             <h1 className="font-extrabold text-slate-900 leading-none tracking-tight">EcoBuild</h1>
-            <span className="text-[11px] text-slate-500 font-medium">Predictive PC Architecture</span>
+            <span className="text-[11px] text-slate-500 font-medium">PC Performance &amp; Thermal DSS</span>
           </div>
         </Link>
 
@@ -46,17 +49,20 @@ export default function Navigation({ result }) {
         </nav>
 
         <div className="flex items-center gap-3">
-          {result && (
+          {totalPrice !== null && (
             <div className="hidden sm:flex items-baseline gap-1.5 bg-slate-100 border border-slate-200 px-3 py-1 rounded-lg">
               <span className="text-xs text-slate-500 font-semibold">Total:</span>
               <span className="text-sm font-extrabold text-slate-900">
-                RM {result.total_price_rm?.toFixed(2) || "0.00"}
+                RM {totalPrice.toFixed(2)}
               </span>
             </div>
           )}
-          <div className="flex items-center gap-2 text-[11px] text-slate-600 border border-slate-200 px-3 py-1.5 rounded-full bg-slate-50">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span className="font-bold text-emerald-700">API CONNECTED</span>
+          <div
+            data-api-status={badge.status}
+            className={`flex items-center gap-2 text-[11px] border px-3 py-1.5 rounded-full ${badge.badgeClass}`}
+          >
+            <span className={`w-2 h-2 rounded-full ${badge.dotClass}`}></span>
+            <span className="font-bold">{badge.label}</span>
           </div>
         </div>
       </div>

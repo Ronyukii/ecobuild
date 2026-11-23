@@ -693,7 +693,7 @@ def simulate_build_configuration(request: SimulationRequest, db: Session = Depen
 @app.post("/optimize")
 def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends(get_db)):
     """
-    Branch-and-Bound Multi-Choice Knapsack Optimizer with Natural Language Intent.
+    Branch-and-Bound Constrained PC Build Optimizer with Natural Language Intent.
     Preloads canonical models, precomputes deterministic clearances and lossless dominance pruning,
     and verifies winning candidates through the shared 16-check compatibility service.
     """
@@ -1387,13 +1387,14 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         "is_compatible": best_compat["is_compatible"],
         "counts": best_compat["counts"],
         "warnings": best_compat["warnings"],
+        "checks": best_compat["checks"],
     }
 
     ram_channel_desc = "dual-channel" if w_ram_ch >= 2 else "single-channel (budget-constrained fallback)"
 
     # Telemetry and Selection Rationales
     best_build["optimizer_telemetry"] = {
-        "execution_mode": "Hybrid (Prompt + Budget)" if (request.prompt and request.budget) else ("Prompt Intent" if request.prompt else "Budget-Driven Knapsack"),
+        "execution_mode": "Hybrid (Prompt + Budget)" if (request.prompt and request.budget) else ("Prompt Intent" if request.prompt else "Budget-Driven Branch-and-Bound"),
         "active_budget_ceiling_rm": active_budget,
         "target_game": request.game_name,
         "resolution": active_resolution,
@@ -1731,16 +1732,20 @@ def export_bill_of_materials(request: SimulationRequest, db: Session = Depends(g
         "workload_target": f"{request.game_name} ({request.resolution})",
         "has_reference_only_components": has_reference_only,
         "system_telemetry": {
-            "predicted_fps": engine_result.get("predicted_fps", 0),
-            "fps_1pct_low": engine_result.get("fps_1pct_low", 0),
-            "frametime_stability_pct": engine_result.get("frametime_stability_pct", 100),
-            "operating_temp_c": engine_result.get("cpu_temp_c", 45.0),
-            "cpu_temp_c": engine_result.get("cpu_temp_c", 45.0),
-            "gpu_temp_c": engine_result.get("gpu_temp_c", 50.0),
-            "thermal_status": engine_result.get("thermal_status", "Stable"),
-            "vram_status": engine_result.get("vram_status", "Optimal Capacity"),
-            "bottleneck_status": "CPU Bottleneck" if engine_result.get("bottleneck_detected") else "Balanced Synergy",
-            "bottleneck_loss_pct": engine_result.get("bottleneck_severity_pct", 0.0)
+            "predicted_fps": engine_result.get("predicted_fps"),
+            "fps_1pct_low": engine_result.get("fps_1pct_low"),
+            "frametime_stability_pct": engine_result.get("frametime_stability_pct"),
+            "operating_temp_c": engine_result.get("cpu_temp_c"),
+            "cpu_temp_c": engine_result.get("cpu_temp_c"),
+            "gpu_temp_c": engine_result.get("gpu_temp_c"),
+            "thermal_status": engine_result.get("thermal_status"),
+            "vram_status": engine_result.get("vram_status"),
+            "bottleneck_status": (
+                "CPU Bottleneck"
+                if engine_result.get("bottleneck_detected") is True
+                else ("Balanced Synergy" if engine_result.get("bottleneck_detected") is False else None)
+            ),
+            "bottleneck_loss_pct": engine_result.get("bottleneck_severity_pct"),
         },
         "compatibility": {
             "overall_status": compat["overall_status"],

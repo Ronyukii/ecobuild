@@ -1,7 +1,12 @@
 import { useState, useMemo } from "react";
 import { Link } from "react-router-dom";
+import {
+  ASSUMED_IDLE_LOAD_WATTS,
+  LETM_AUXILIARY_LOAD_WATTS,
+  calculateEnergyEstimate,
+} from "../utils/uiStateHelpers";
 
-export default function Energy({ build, db }) {
+export default function Energy({ build = {}, db = {} }) {
   // Usage Habit Sliders
   const [gamingHours, setGamingHours] = useState(3.5);
   const [idleHours, setIdleHours] = useState(4.5);
@@ -9,54 +14,22 @@ export default function Energy({ build, db }) {
   const [tnbRateTier, setTnbRateTier] = useState(0.516);
 
   // Hardware specs extraction
-  const cpu = db.cpu?.[build.cpu] || {};
-  const gpu = db.gpu?.[build.gpu] || {};
-  const psu = db.psu?.[build.psu] || {};
+  const cpu = useMemo(() => db.cpu?.[build.cpu] || {}, [db.cpu, build.cpu]);
+  const gpu = useMemo(() => db.gpu?.[build.gpu] || {}, [db.gpu, build.gpu]);
+  const psu = useMemo(() => db.psu?.[build.psu] || {}, [db.psu, build.psu]);
 
-  // 1. Calculate Internal Power vs Wall Power (PSU Efficiency Factor)
-  // Bronze ~85%, Gold ~90%, Platinum ~92%, White ~80%
-  const psuEfficiency = useMemo(() => {
-    const eff = (psu.efficiency || "").toLowerCase();
-    if (eff.includes("platinum")) return 0.92;
-    if (eff.includes("gold")) return 0.90;
-    if (eff.includes("bronze")) return 0.85;
-    return 0.82;
-  }, [psu.efficiency]);
-
-  // Load Draw: CPU TDP + GPU TDP + 50W (Motherboard, RAM, SSD, fans)
-  const componentLoadWatts = (cpu.tdp_watts || 65) + (gpu.tdp_watts || 115) + 50;
-  const wallLoadWatts = Math.round(componentLoadWatts / psuEfficiency);
-
-  // Idle Draw: Modern systems consume ~45W at idle
-  const componentIdleWatts = 45;
-  const wallIdleWatts = Math.round(componentIdleWatts / psuEfficiency);
-
-  // 2. Energy Consumption Calculations (kWh)
-  const calculations = useMemo(() => {
-    // Daily kWh = [(Load_Watts * Gaming_Hours) + (Idle_Watts * Idle_Hours)] / 1000
-    const dailyKwh = ((wallLoadWatts * gamingHours) + (wallIdleWatts * idleHours)) / 1000;
-    const monthlyKwh = dailyKwh * 30.5;
-    const annualKwh = dailyKwh * 365;
-
-    // Monthly & Annual Electricity Cost in MYR
-    const monthlyCostRm = monthlyKwh * tnbRateTier;
-    const annualCostRm = annualKwh * tnbRateTier;
-
-    // Carbon Footprint: Peninsular Malaysia Grid Factor ≈ 0.758 kg CO2 / kWh (Suruhanjaya Tenaga)
-    const annualCo2Kg = annualKwh * 0.758;
-    // An average mature tree absorbs ~21.8 kg CO2 per year
-    const treesRequired = Math.ceil(annualCo2Kg / 21.8);
-
-    return {
-      dailyKwh: dailyKwh.toFixed(2),
-      monthlyKwh: monthlyKwh.toFixed(1),
-      annualKwh: annualKwh.toFixed(0),
-      monthlyCostRm: monthlyCostRm.toFixed(2),
-      annualCostRm: annualCostRm.toFixed(2),
-      annualCo2Kg: annualCo2Kg.toFixed(1),
-      treesRequired,
-    };
-  }, [wallLoadWatts, wallIdleWatts, gamingHours, idleHours, tnbRateTier]);
+  const estimate = useMemo(
+    () =>
+      calculateEnergyEstimate({
+        cpu,
+        gpu,
+        psu,
+        gamingHours,
+        idleHours,
+        tnbRateTier,
+      }),
+    [cpu, gpu, psu, gamingHours, idleHours, tnbRateTier]
+  );
 
   return (
     <div className="max-w-6xl mx-auto px-4 py-8 space-y-8">
@@ -67,10 +40,11 @@ export default function Energy({ build, db }) {
             TNB Domestic Tariff A Model
           </span>
           <h1 className="text-2xl sm:text-3xl font-black text-slate-900 mt-2">
-            Energy Consumption & Carbon Telemetry
+            Energy Consumption &amp; Carbon Telemetry
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Simulates electrical grid draw and operating electricity costs under Tenaga Nasional Berhad residential rates.
+            Estimates electrical grid draw and operating electricity costs under Tenaga Nasional
+            Berhad residential rates using rated component TDP inputs and disclosed model assumptions.
           </p>
         </div>
         <Link
@@ -81,6 +55,17 @@ export default function Energy({ build, db }) {
         </Link>
       </div>
 
+      {!estimate.isComplete && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-2xl p-4 text-xs space-y-1">
+          <p className="font-bold">Energy Calculation Incomplete — Missing Hardware TDP Input(s)</p>
+          <p>
+            Cannot compute wattage, monthly electricity bill, or carbon impact because{" "}
+            <strong>{estimate.missingInputs.join(" and ")}</strong> is unavailable for the selected
+            build. Missing hardware specifications are never substituted with default TDP values.
+          </p>
+        </div>
+      )}
+
       {/* Primary KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1">
@@ -88,10 +73,12 @@ export default function Energy({ build, db }) {
             Estimated Monthly Bill
           </span>
           <div className="text-3xl font-black text-slate-900">
-            RM {calculations.monthlyCostRm}
+            {estimate.isComplete ? `RM ${estimate.monthlyCostRm}` : "Unavailable"}
           </div>
           <span className="text-[11px] text-slate-500 block">
-            ~RM {calculations.annualCostRm} / year
+            {estimate.isComplete
+              ? `~RM ${estimate.annualCostRm} / year`
+              : "Requires valid CPU & GPU TDP"}
           </span>
         </div>
 
@@ -100,22 +87,40 @@ export default function Energy({ build, db }) {
             Monthly Grid Consumption
           </span>
           <div className="text-3xl font-black text-slate-900">
-            {calculations.monthlyKwh} <span className="text-sm font-semibold text-slate-400">kWh</span>
+            {estimate.isComplete ? (
+              <>
+                {estimate.monthlyKwh}{" "}
+                <span className="text-sm font-semibold text-slate-400">kWh</span>
+              </>
+            ) : (
+              "Unavailable"
+            )}
           </div>
           <span className="text-[11px] text-slate-500 block">
-            {calculations.dailyKwh} kWh per day
+            {estimate.isComplete ? `${estimate.dailyKwh} kWh per day` : "Input TDP missing"}
           </span>
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-1">
           <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-            Wall Power Draw (Load)
+            Wall Power Draw (Est. Peak TDP)
           </span>
           <div className="text-3xl font-black text-emerald-700">
-            {wallLoadWatts} <span className="text-sm font-semibold text-slate-400">Watts</span>
+            {estimate.isComplete ? (
+              <>
+                {estimate.wallLoadWatts}{" "}
+                <span className="text-sm font-semibold text-slate-400">Watts</span>
+              </>
+            ) : (
+              "Unavailable"
+            )}
           </div>
           <span className="text-[11px] text-slate-500 block">
-            Idle: ~{wallIdleWatts}W ({psu.efficiency || "80+"} Efficiency: {Math.round(psuEfficiency * 100)}%)
+            {estimate.isComplete
+              ? `Assumed Idle: ~${estimate.wallIdleWatts}W (${
+                  psu.efficiency || "Assumed 82% Eff."
+                } • ${Math.round(estimate.psuEfficiency * 100)}%)`
+              : "Requires valid CPU & GPU TDP"}
           </span>
         </div>
 
@@ -124,30 +129,38 @@ export default function Energy({ build, db }) {
             Annual Carbon Footprint
           </span>
           <div className="text-3xl font-black text-slate-900">
-            {calculations.annualCo2Kg} <span className="text-sm font-semibold text-slate-400">kg CO₂</span>
+            {estimate.isComplete ? (
+              <>
+                {estimate.annualCo2Kg}{" "}
+                <span className="text-sm font-semibold text-slate-400">kg CO₂</span>
+              </>
+            ) : (
+              "Unavailable"
+            )}
           </div>
           <span className="text-[11px] text-emerald-600 font-semibold block">
-            🌲 Requires ~{calculations.treesRequired} trees to offset
+            {estimate.isComplete
+              ? `🌲 ~${estimate.treesRequired} tree-years equiv. (21.8 kg CO₂/yr)`
+              : "Requires complete power estimate"}
           </span>
         </div>
       </div>
 
       {/* Interactive Controls & Hardware Breakdown Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
-        
         {/* Left Column: Interactive Usage Habit Sliders */}
         <section className="lg:col-span-6 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-6">
           <div className="border-b border-slate-100 pb-3">
             <h2 className="font-extrabold text-slate-900 text-base">Usage Habit Customization</h2>
-            <p className="text-xs text-slate-500">Adjust parameters to reflect your personal routine</p>
+            <p className="text-xs text-slate-500">
+              Adjust daily duty cycle parameters to reflect your routine
+            </p>
           </div>
 
           {/* Gaming / Heavy Workload Slider */}
           <div className="space-y-2">
             <div className="flex justify-between items-center text-xs">
-              <label className="font-bold text-slate-700">
-                Gaming / Heavy GPU Load:
-              </label>
+              <label className="font-bold text-slate-700">Gaming / Heavy GPU Load:</label>
               <span className="font-extrabold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
                 {gamingHours} hours / day
               </span>
@@ -211,58 +224,126 @@ export default function Energy({ build, db }) {
               <option value={0.571}>Tier 5: 901+ kWh (RM 0.571/kWh - Ultra-High / Multi-AC)</option>
             </select>
             <p className="text-[10px] text-slate-400 leading-tight">
-              TNB uses a progressive stepped tariff. Because a gaming PC is added on top of an existing household's refrigerator, lights, and air conditioning, the <strong>Tier 3 marginal rate (RM 0.516)</strong> represents the truest cost added to your monthly bill.
+              TNB uses a progressive stepped tariff. Selecting the marginal rate reflects the
+              incremental electricity cost added on top of existing household appliances.
             </p>
           </div>
         </section>
 
-        {/* Right Column: Active System Wattage Breakdown */}
+        {/* Right Column: Actual Hardware Inputs vs. Model Assumptions */}
         <section className="lg:col-span-6 bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
           <div className="border-b border-slate-100 pb-3">
-            <h2 className="font-extrabold text-slate-900 text-base">Active Build Power Consumption</h2>
-            <p className="text-xs text-slate-500">Component electrical load distribution</p>
-          </div>
-
-          <div className="divide-y divide-slate-100 text-xs">
-            <div className="py-2.5 flex justify-between items-center">
-              <div>
-                <span className="font-bold text-slate-800 block">{cpu.name || "Processor"}</span>
-                <span className="text-[10px] text-slate-400">Rated TDP Wattage</span>
-              </div>
-              <span className="font-extrabold text-slate-900">{cpu.tdp_watts || 65}W</span>
-            </div>
-
-            <div className="py-2.5 flex justify-between items-center">
-              <div>
-                <span className="font-bold text-slate-800 block">{gpu.name || "Graphics Card"}</span>
-                <span className="text-[10px] text-slate-400">Total Board Power (TBP)</span>
-              </div>
-              <span className="font-extrabold text-slate-900">{gpu.tdp_watts || 115}W</span>
-            </div>
-
-            <div className="py-2.5 flex justify-between items-center">
-              <div>
-                <span className="font-bold text-slate-800 block">Auxiliary Motherboard, RAM & Fans</span>
-                <span className="text-[10px] text-slate-400">Chassis lighting, pumps, M.2 SSDs</span>
-              </div>
-              <span className="font-extrabold text-slate-900">50W</span>
-            </div>
-
-            <div className="py-2.5 flex justify-between items-center bg-slate-50 px-2 rounded-lg">
-              <div>
-                <span className="font-bold text-slate-800 block">Power Supply Efficiency Curve</span>
-                <span className="text-[10px] text-slate-400">{psu.name || "PSU"} ({psu.efficiency || "80+"})</span>
-              </div>
-              <span className="font-extrabold text-emerald-700">~{Math.round(psuEfficiency * 100)}% Conversion</span>
-            </div>
-          </div>
-
-          <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs space-y-1">
-            <span className="font-bold block">💡 Energy Efficiency Tip:</span>
-            <p className="text-[11px] leading-relaxed">
-              Upgrading from an 80+ Bronze (~85%) to an 80+ Gold (~90%) power supply saves approximately <strong>~{Math.round(componentLoadWatts * 0.05)}W</strong> from being wasted as pure heat inside your room, reducing both electricity bills and room ambient temperatures!
+            <h2 className="font-extrabold text-slate-900 text-base">
+              Hardware TDP Inputs &amp; Model Assumptions
+            </h2>
+            <p className="text-xs text-slate-500">
+              Rated component TDP specs separated cleanly from assumed baseline constants
             </p>
           </div>
+
+          {/* Section 1: Actual Hardware Specs */}
+          <div className="space-y-1">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              Actual Hardware TDP Inputs
+            </span>
+            <div className="divide-y divide-slate-100 text-xs">
+              <div className="py-2.5 flex justify-between items-center">
+                <div>
+                  <span className="font-bold text-slate-800 block">
+                    {cpu.name || build.cpu || "Processor"}
+                  </span>
+                  <span className="text-[10px] text-slate-400">Rated CPU TDP (Database Spec)</span>
+                </div>
+                <span
+                  className={`font-extrabold ${
+                    estimate.cpuTdp !== null ? "text-slate-900" : "text-red-600"
+                  }`}
+                >
+                  {estimate.cpuTdp !== null ? `${estimate.cpuTdp}W` : "Unavailable"}
+                </span>
+              </div>
+
+              <div className="py-2.5 flex justify-between items-center">
+                <div>
+                  <span className="font-bold text-slate-800 block">
+                    {gpu.name || build.gpu || "Graphics Card"}
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Rated GPU Board Power / TDP (Database Spec)
+                  </span>
+                </div>
+                <span
+                  className={`font-extrabold ${
+                    estimate.gpuTdp !== null ? "text-slate-900" : "text-red-600"
+                  }`}
+                >
+                  {estimate.gpuTdp !== null ? `${estimate.gpuTdp}W` : "Unavailable"}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 2: Explicitly Disclosed Assumptions */}
+          <div className="space-y-1 pt-2 border-t border-slate-100">
+            <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+              Disclosed Model Assumptions
+            </span>
+            <div className="divide-y divide-slate-100 text-xs">
+              <div className="py-2.5 flex justify-between items-center">
+                <div>
+                  <span className="font-bold text-slate-800 block">
+                    Auxiliary Platform Load (LETM Aligned)
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    Fixed model assumption (matches LETM thermal model 35W allowance for motherboard, RAM, SSDs &amp; fans)
+                  </span>
+                </div>
+                <span className="font-extrabold text-slate-900">
+                  {LETM_AUXILIARY_LOAD_WATTS}W
+                </span>
+              </div>
+
+              <div className="py-2.5 flex justify-between items-center">
+                <div>
+                  <span className="font-bold text-slate-800 block">Assumed Desktop Idle Draw</span>
+                  <span className="text-[10px] text-slate-400">
+                    Fixed internal DC idle baseline before PSU conversion loss
+                  </span>
+                </div>
+                <span className="font-extrabold text-slate-900">{ASSUMED_IDLE_LOAD_WATTS}W</span>
+              </div>
+
+              <div className="py-2.5 flex justify-between items-center bg-slate-50 px-2 rounded-lg">
+                <div>
+                  <span className="font-bold text-slate-800 block">
+                    PSU Conversion Efficiency Factor
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {psu.name || build.psu || "PSU"} (
+                    {estimate.efficiencyAssumed
+                      ? "Assumed 82% baseline — efficiency rating unavailable"
+                      : psu.efficiency}
+                    )
+                  </span>
+                </div>
+                <span className="font-extrabold text-emerald-700">
+                  ~{Math.round(estimate.psuEfficiency * 100)}% Conversion
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {estimate.isComplete && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 text-xs space-y-1">
+              <span className="font-bold block">💡 Energy Efficiency Note:</span>
+              <p className="text-[11px] leading-relaxed">
+                Moving from an ~85% efficiency (Bronze) to ~90% efficiency (Gold) unit reduces AC
+                wall draw heat overhead by roughly{" "}
+                <strong>~{estimate.goldUpgradeSavingsWatts}W</strong> under full component load (
+                {estimate.componentLoadWatts}W DC).
+              </p>
+            </div>
+          )}
         </section>
       </div>
 
@@ -270,10 +351,10 @@ export default function Energy({ build, db }) {
       <section className="bg-white p-6 sm:p-8 rounded-2xl border border-slate-200 shadow-sm space-y-6">
         <div>
           <h2 className="text-xl font-black text-slate-900">
-            Mathematical Methodology & Malaysian Grid Physics
+            Mathematical Methodology &amp; Malaysian Grid Physics
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            Reference framework for academic defense, thesis Chapter 3/4 citations, and consumer transparency.
+            Transparent calculation basis and Suruhanjaya Tenaga / TNB Domestic Tariff A parameters.
           </p>
         </div>
 
@@ -333,10 +414,11 @@ export default function Energy({ build, db }) {
           <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs space-y-2">
             <h4 className="font-bold text-slate-900">Formula: Monthly Electrical Duty Cycle</h4>
             <div className="bg-white p-2.5 rounded border border-slate-200 font-mono text-[11px] text-slate-700">
-              kWh_monthly = [ (P_wall_load × t_game) + (P_wall_idle × t_idle) ] / 1000 × 30.5
+              P_dc_load = TDP_cpu + TDP_gpu + 35W | kWh_monthly = [ (P_wall_load × t_game) + (P_wall_idle × t_idle) ] / 1000 × 30.5
             </div>
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Where <code>P_wall_load</code> accounts for PSU conversion loss, <code>t_game</code> is daily high-performance load hours, and <code>30.5</code> represents the average days per Gregorian calendar month.
+              Where <code>P_wall_load = P_dc_load / η_psu</code> includes PSU conversion loss and the
+              <code> 35W</code> LETM-aligned auxiliary platform allowance.
             </p>
           </div>
 
@@ -346,7 +428,8 @@ export default function Energy({ build, db }) {
               CO₂_annual = kWh_annual × 0.758 kg CO₂ / kWh
             </div>
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              Derived from the Energy Commission of Malaysia (Suruhanjaya Tenaga) Grid Emission Factor report for the Peninsular Malaysia interconnected electrical transmission network.
+              Derived from the Energy Commission of Malaysia (Suruhanjaya Tenaga) Grid Emission
+              Factor for the Peninsular Malaysia transmission network.
             </p>
           </div>
         </div>

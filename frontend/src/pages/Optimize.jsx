@@ -1,26 +1,48 @@
 // frontend/src/pages/Optimize.jsx
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import {
+  formatPricingPresentation,
+  getCompatibilityPresentation,
+  resolveOptimizationTransition,
+  toPositiveFiniteNumber,
+} from "../utils/uiStateHelpers";
 
-export default function Optimize({ setBuild, setRes, backendUrl }) {
+export default function Optimize({
+  setBuild,
+  setRes,
+  backendUrl,
+  initialResult = null,
+}) {
   const [prompt, setPrompt] = useState("");
   const [budget, setBudget] = useState("");
   const [resolution, setResolution] = useState("1080p");
-  const [loading, setLoading] = useState(false);
-  const [optimizedResult, setOptimizedResult] = useState(null);
-  const [error, setError] = useState(null);
+  const [optState, setOptState] = useState({
+    status: initialResult ? "success" : "idle",
+    result: initialResult,
+    error: null,
+  });
   const [showLiveAudit, setShowLiveAudit] = useState(true);
   const [showArchitectureExplainer, setShowArchitectureExplainer] = useState(false);
+
+  const loading = optState.status === "loading";
+  const optimizedResult = optState.result;
+  const error = optState.error;
 
   const handleOptimize = async (e) => {
     e.preventDefault();
     if (!prompt.trim() && !budget) {
-      setError("Please enter a budget target (e.g. 3500) or describe your build (e.g. 'i5 12400f with RTX 4060').");
+      setOptState((prev) =>
+        resolveOptimizationTransition(prev, {
+          type: "error",
+          error:
+            "Please enter a budget target (e.g. 3500) or describe your build (e.g. 'i5 12400f with RTX 4060').",
+        })
+      );
       return;
     }
 
-    setLoading(true);
-    setError(null);
+    setOptState((prev) => resolveOptimizationTransition(prev, { type: "start" }));
 
     const targetUrl = backendUrl || "http://localhost:8000";
 
@@ -32,8 +54,8 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
           prompt: prompt.trim() || null,
           budget: budget ? parseFloat(budget) : null,
           resolution: resolution,
-          ambient_temp: 30.0
-        })
+          ambient_temp: 30.0,
+        }),
       });
 
       if (!res.ok) {
@@ -42,16 +64,17 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
       }
 
       const data = await res.json();
-      setOptimizedResult(data);
+      setOptState((prev) =>
+        resolveOptimizationTransition(prev, { type: "success", result: data })
+      );
     } catch (err) {
       console.error("Optimize Error:", err);
-      setError(
-        err.message.includes("Failed to fetch")
-          ? "Unable to reach EcoBuild API. If Render is waking up from sleep, please wait ~20 seconds and click Optimize again."
-          : err.message
+      const errMsg = err.message.includes("Failed to fetch")
+        ? "Unable to reach EcoBuild API. If the hosted backend is waking up from sleep, please wait ~20 seconds and try again."
+        : err.message;
+      setOptState((prev) =>
+        resolveOptimizationTransition(prev, { type: "error", error: errMsg })
       );
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -65,9 +88,23 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
       case: optimizedResult.case.case_id,
       ram: optimizedResult.ram.ram_id,
       psu: optimizedResult.psu.psu_id,
-      storage: optimizedResult.storage.storage_id
+      storage: optimizedResult.storage.storage_id,
     });
     if (setRes) setRes(resolution);
+  };
+
+  const compat = optimizedResult
+    ? getCompatibilityPresentation(optimizedResult.compatibility)
+    : null;
+  const optTotalPrice = optimizedResult
+    ? toPositiveFiniteNumber(optimizedResult.total_price_rm)
+    : null;
+
+  const checkBadgeClass = (status) => {
+    if (status === "INCOMPATIBLE") return "bg-red-100 text-red-700 border-red-200";
+    if (status === "UNVERIFIED") return "bg-sky-100 text-sky-800 border-sky-200";
+    if (status === "WARNING") return "bg-amber-100 text-amber-800 border-amber-200";
+    return "bg-emerald-100 text-emerald-700 border-emerald-200";
   };
 
   return (
@@ -79,7 +116,7 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
             Decision Support System (DSS)
           </span>
           <span className="px-2.5 py-0.5 text-xs font-bold rounded bg-slate-100 text-slate-700 border border-slate-200">
-            Multi-Choice Knapsack &amp; NLP Intent
+            Branch-and-Bound Solver &amp; NLP Intent
           </span>
         </div>
         <h1 className="text-3xl font-black text-slate-900 tracking-tight">
@@ -87,12 +124,16 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
         </h1>
         <p className="text-sm text-slate-500 mt-1">
           Specify a budget ceiling, describe desired components in natural language, or combine both.
-          Our Branch-and-Bound solver resolves physical compatibility and maximizes multi-game performance across the entire catalog.
+          Our Branch-and-Bound solver filters combinations through our compatibility checks and
+          maximizes estimated multi-game performance across the catalog.
         </p>
       </div>
 
       {/* Input Formulation Card */}
-      <form onSubmit={handleOptimize} className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5">
+      <form
+        onSubmit={handleOptimize}
+        className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-5"
+      >
         <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
           {/* Natural Language Prompt */}
           <div className="md:col-span-8 space-y-1.5">
@@ -107,7 +148,8 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
               className="w-full bg-slate-50 border border-slate-200 text-sm font-medium rounded-xl p-3 outline-none focus:border-emerald-500 transition"
             />
             <p className="text-[11px] text-slate-400">
-              Mention any specific chip, memory size, or form-factor. Sockets, clearance, and PSU sizing are handled automatically.
+              Mention any specific chip, memory size, or form-factor. Compatibility and physical
+              clearance checks are evaluated across available specifications.
             </p>
           </div>
 
@@ -127,7 +169,7 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
               />
             </div>
             <p className="text-[11px] text-slate-400">
-              Leave blank to find the most cost-effective build for your prompt.
+              Leave blank to find the most cost-effective compatible build for your prompt.
             </p>
           </div>
         </div>
@@ -173,21 +215,25 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
         <div className="space-y-6">
           {/* Summary Banner */}
           <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
-            <div>
-              <div className="flex items-center gap-2 mb-1">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 mb-1">
                 <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                  OPTIMAL CONFIGURATION FOUND
+                  CONFIGURATION SYNTHESIZED
+                </span>
+                <span
+                  data-compatibility-status={compat.status}
+                  className={`text-xs font-bold px-2 py-0.5 rounded border ${compat.badgeClass}`}
+                >
+                  {compat.status} • {compat.label}
                 </span>
                 <span className="text-xs text-slate-400 font-mono">
-                  Composite Score: {optimizedResult.composite_gaming_score} pts
+                  Composite Index: {optimizedResult.composite_gaming_score} pts
                 </span>
               </div>
               <h2 className="text-2xl font-black text-slate-900">
                 {optimizedResult.cpu.name} + {optimizedResult.gpu.name}
               </h2>
-              <p className="text-xs text-slate-500">
-                Full 8-part build resolved with 100% physical clearance and verified VRM thermal headroom.
-              </p>
+              <p className="text-xs text-slate-500">{compat.summary}</p>
             </div>
 
             <div className="flex items-center gap-4">
@@ -196,7 +242,7 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
                   {optimizedResult.pricing_source || "Estimated Total"}
                 </span>
                 <span className="text-3xl font-black text-slate-900">
-                  RM {optimizedResult.total_price_rm.toFixed(2)}
+                  {optTotalPrice !== null ? `RM ${optTotalPrice.toFixed(2)}` : "Unavailable"}
                 </span>
               </div>
               <Link
@@ -209,15 +255,59 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
             </div>
           </div>
 
+          {/* Explicit Compatibility Warnings & Unverified Checks Banner */}
+          {(compat.status !== "COMPATIBLE" ||
+            compat.nonCompatibleChecks.length > 0 ||
+            compat.warnings.length > 0) && (
+            <div className={`border rounded-2xl p-5 space-y-2.5 ${compat.panelClass}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider">
+                  Compatibility &amp; Verification Notices ({compat.status})
+                </h3>
+                {compat.counts && (
+                  <span className="text-[11px] font-semibold">
+                    Compatible: {compat.counts.compatible} • Warning: {compat.counts.warning} •
+                    Unverified: {compat.counts.unverified} • Incompatible:{" "}
+                    {compat.counts.incompatible}
+                  </span>
+                )}
+              </div>
+
+              {compat.nonCompatibleChecks.length > 0 ? (
+                <ul className="space-y-1.5 text-xs">
+                  {compat.nonCompatibleChecks.map((chk, idx) => (
+                    <li key={chk.check_id || idx} className="flex items-start gap-2">
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 mt-0.5 ${checkBadgeClass(
+                          chk.status
+                        )}`}
+                      >
+                        {chk.status}
+                      </span>
+                      <span>{chk.message}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <ul className="list-disc list-inside space-y-1 text-xs">
+                  {compat.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
           {/* Catalog Performance Grid */}
           <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4">
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Multi-Game Predicted Performance ({resolution})
+                  Estimated Multi-Game Performance ({resolution})
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Evaluated using a geometric mean index across all catalog workloads to prevent single-game optimization bias.
+                  Evaluated using a geometric mean index across catalog workloads to avoid
+                  single-game optimization bias.
                 </p>
               </div>
             </div>
@@ -237,7 +327,9 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
 
           {/* Component BOM List */}
           <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-3">
-            <h3 className="text-base font-bold text-slate-900 mb-2">Synthesized Bill of Materials</h3>
+            <h3 className="text-base font-bold text-slate-900 mb-2">
+              Synthesized Bill of Materials
+            </h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
               {[
                 { key: "cpu", label: "Processor", item: optimizedResult.cpu },
@@ -250,20 +342,44 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
                 { key: "storage", label: "Storage", item: optimizedResult.storage },
               ].map(({ key, label, item }) => {
                 const cp = optimizedResult.component_pricing?.[key];
-                const displayPrice = cp ? cp.price_rm : parseFloat(item.price || 0);
+                const pricingSource = cp
+                  ? {
+                      data_status: cp.data_status,
+                      is_live_price: cp.is_live_price,
+                      price_rm: cp.price_rm,
+                      msrp_rm: cp.msrp_rm ?? item?.msrp ?? item?.price,
+                      best_platform: cp.best_platform,
+                      platform: cp.price_source ?? cp.best_platform,
+                    }
+                  : item;
+                const pricing = formatPricingPresentation(pricingSource || {});
+
                 return (
-                  <div key={label} className="p-3 bg-slate-50 rounded-xl border border-slate-100 flex justify-between items-center">
+                  <div
+                    key={label}
+                    className="p-3 bg-slate-50 rounded-xl border border-slate-100 flex justify-between items-center"
+                  >
                     <div>
-                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">{label}</span>
-                      <span className="font-bold text-slate-800">{item.name}</span>
-                      {cp && (
-                        <span className={`text-[9px] font-bold block mt-0.5 ${cp.is_live_price ? "text-emerald-600" : "text-slate-400"}`}>
-                          {cp.is_live_price ? `Live • ${cp.best_platform}` : "MSRP Baseline"}
-                        </span>
-                      )}
+                      <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                        {label}
+                      </span>
+                      <span className="font-bold text-slate-800">{item?.name || "Unknown"}</span>
+                      <span
+                        className={`text-[9px] font-bold block mt-0.5 ${
+                          pricing.isLive
+                            ? "text-emerald-600"
+                            : pricing.tone === "amber"
+                              ? "text-amber-700"
+                              : "text-slate-400"
+                        }`}
+                      >
+                        {pricing.isLive && pricing.bestPlatform
+                          ? `Live • ${pricing.bestPlatform}`
+                          : pricing.badgeText}
+                      </span>
                     </div>
                     <span className="font-extrabold text-slate-900 font-mono">
-                      RM {parseFloat(displayPrice || 0).toFixed(2)}
+                      {pricing.priceText}
                     </span>
                   </div>
                 );
@@ -279,9 +395,11 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
             >
               <span className="flex items-center gap-2">
                 <span className="text-emerald-600 font-mono">🔍</span>
-                <span>How the Optimizer Chose These Parts (Live Decision Audit)</span>
+                <span>How the Optimizer Chose These Parts (Decision Audit)</span>
               </span>
-              <span className="text-slate-400">{showLiveAudit ? "Hide Details ▲" : "Inspect Audit ▼"}</span>
+              <span className="text-slate-400">
+                {showLiveAudit ? "Hide Details ▲" : "Inspect Audit ▼"}
+              </span>
             </button>
 
             {showLiveAudit && (
@@ -292,14 +410,20 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
                     1. Natural Language Intent Extraction
                   </h4>
                   <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-1">
-                    {optimizedResult.optimizer_telemetry?.natural_language_audit?.parsing_notes?.length > 0 ? (
-                      optimizedResult.optimizer_telemetry.natural_language_audit.parsing_notes.map((note, i) => (
-                        <div key={i} className="text-emerald-700 flex items-center gap-1.5 font-medium">
-                          <span>✓</span> {note}
-                        </div>
-                      ))
+                    {optimizedResult.optimizer_telemetry?.natural_language_audit?.parsing_notes
+                      ?.length > 0 ? (
+                      optimizedResult.optimizer_telemetry.natural_language_audit.parsing_notes.map(
+                        (note, i) => (
+                          <div key={i} className="text-emerald-700 flex items-center gap-1.5 font-medium">
+                            <span>✓</span> {note}
+                          </div>
+                        )
+                      )
                     ) : (
-                      <div className="text-slate-400 italic">No specific prompt constraints detected; pure budget ceiling optimization applied.</div>
+                      <div className="text-slate-400 italic">
+                        No specific prompt constraints detected; pure budget ceiling optimization
+                        applied.
+                      </div>
                     )}
                   </div>
                 </div>
@@ -313,25 +437,41 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
                     <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
                       <span className="text-[10px] text-slate-400 block font-bold">Search Space</span>
                       <span className="text-sm font-black text-slate-800 font-mono">
-                        {optimizedResult.optimizer_telemetry?.search_space_pruning?.primary_combinations} Pairs
+                        {optimizedResult.optimizer_telemetry?.search_space_pruning?.primary_combinations}{" "}
+                        Pairs
                       </span>
                     </div>
                     <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
-                      <span className="text-[10px] text-slate-400 block font-bold">Pruned by Budget</span>
+                      <span className="text-[10px] text-slate-400 block font-bold">
+                        Pruned by Budget
+                      </span>
                       <span className="text-sm font-black text-amber-600 font-mono">
-                        {optimizedResult.optimizer_telemetry?.search_space_pruning?.pruned_by_budget_limit}
+                        {
+                          optimizedResult.optimizer_telemetry?.search_space_pruning
+                            ?.pruned_by_budget_limit
+                        }
                       </span>
                     </div>
                     <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
-                      <span className="text-[10px] text-slate-400 block font-bold">Clearance Conflicts</span>
+                      <span className="text-[10px] text-slate-400 block font-bold">
+                        Clearance Conflicts
+                      </span>
                       <span className="text-sm font-black text-red-600 font-mono">
-                        {optimizedResult.optimizer_telemetry?.search_space_pruning?.pruned_by_physical_clearance}
+                        {
+                          optimizedResult.optimizer_telemetry?.search_space_pruning
+                            ?.pruned_by_physical_clearance
+                        }
                       </span>
                     </div>
                     <div className="p-2.5 bg-slate-50 rounded-lg border border-slate-100">
-                      <span className="text-[10px] text-slate-400 block font-bold">Simulated Builds</span>
+                      <span className="text-[10px] text-slate-400 block font-bold">
+                        Simulated Builds
+                      </span>
                       <span className="text-sm font-black text-emerald-600 font-mono">
-                        {optimizedResult.optimizer_telemetry?.search_space_pruning?.feasible_candidates_simulated}
+                        {
+                          optimizedResult.optimizer_telemetry?.search_space_pruning
+                            ?.feasible_candidates_simulated
+                        }
                       </span>
                     </div>
                   </div>
@@ -343,12 +483,14 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
                     3. Component Selection Rationales
                   </h4>
                   <ul className="space-y-1.5 p-3 bg-slate-50 rounded-xl border border-slate-100 text-[11px]">
-                    {Object.entries(optimizedResult.optimizer_telemetry?.selection_rationales || {}).map(([comp, text]) => (
-                      <li key={comp} className="flex items-start gap-2">
-                        <span className="text-emerald-600 font-bold">→</span>
-                        <span>{text}</span>
-                      </li>
-                    ))}
+                    {Object.entries(optimizedResult.optimizer_telemetry?.selection_rationales || {}).map(
+                      ([comp, text]) => (
+                        <li key={comp} className="flex items-start gap-2">
+                          <span className="text-emerald-600 font-bold">→</span>
+                          <span>{text}</span>
+                        </li>
+                      )
+                    )}
                   </ul>
                 </div>
               </div>
@@ -365,41 +507,54 @@ export default function Optimize({ setBuild, setRes, backendUrl }) {
         >
           <span className="flex items-center gap-2">
             <span className="text-slate-500 font-mono">⚙️</span>
-            <span>Underlying Engine Architecture: Branch-and-Bound &amp; 10 Tolerance Rules</span>
+            <span>Underlying Engine Architecture: Branch-and-Bound &amp; Compatibility Checks</span>
           </span>
-          <span className="text-slate-400">{showArchitectureExplainer ? "Hide Architecture ▲" : "View Engine Architecture ▼"}</span>
+          <span className="text-slate-400">
+            {showArchitectureExplainer ? "Hide Architecture ▲" : "View Engine Architecture ▼"}
+          </span>
         </button>
 
         {showArchitectureExplainer && (
           <div className="p-6 space-y-5 border-t border-slate-200 text-xs text-slate-600 leading-relaxed bg-white">
             <div>
               <h4 className="font-bold text-slate-900 text-sm mb-1">
-                Combinatorial 0–1 Multiple-Choice Knapsack Formulation (MCKP)
+                Constrained Branch-and-Bound Build Optimization
               </h4>
               <p className="text-slate-500 text-xs leading-relaxed">
-                Rather than evaluating all 9.5 million theoretical combinations via brute force, the optimizer formulates PC configuration as a Multiple-Choice Knapsack problem solved via Branch-and-Bound:
+                Rather than evaluating every theoretical combination via brute force, the optimizer
+                solves a constrained combinatorial PC-building problem via Branch-and-Bound:
               </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-1">
-                <span className="text-emerald-700 font-bold block text-xs">1. Budget Envelope Bound</span>
+                <span className="text-emerald-700 font-bold block text-xs">
+                  1. Budget Envelope Bound
+                </span>
                 <p className="text-[11px] text-slate-500">
-                  Computes an analytical minimum ancillary floor (~RM 820). If <code>CPU_cost + GPU_cost + Floor &gt; Budget</code>, the entire branch is culled immediately.
+                  Computes dynamic minimum-cost lower bounds directly from active catalog pricing. If
+                  the minimum viable cost of remaining categories exceeds the budget ceiling, the
+                  branch is culled immediately.
                 </p>
               </div>
 
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-1">
-                <span className="text-emerald-700 font-bold block text-xs">2. Geometric Mean FPS Index</span>
+                <span className="text-emerald-700 font-bold block text-xs">
+                  2. Geometric Mean FPS Index
+                </span>
                 <p className="text-[11px] text-slate-500">
-                  Computes a scale-independent geometric mean normalized against baseline anchors across Cyberpunk 2077, Elden Ring, CS2, and Valorant.
+                  Computes a scale-independent geometric mean normalized across Cyberpunk 2077,
+                  Elden Ring, CS2, and Valorant.
                 </p>
               </div>
 
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-100 space-y-1">
-                <span className="text-emerald-700 font-bold block text-xs">3. 10 Physical Constraints</span>
+                <span className="text-emerald-700 font-bold block text-xs">
+                  3. Physical &amp; Electrical Compatibility Checks
+                </span>
                 <p className="text-[11px] text-slate-500">
-                  Enforces GPU length, cooler height, PSU depth, RAM clearance, VRM thermal limits, and PCIe lane saturation deterministically.
+                  Evaluates socket, form factor, RAM, cooler, GPU, PSU, and storage rules across
+                  four explicit states (Compatible, Warning, Unverified, Incompatible).
                 </p>
               </div>
             </div>
