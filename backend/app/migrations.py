@@ -29,9 +29,12 @@ from . import models
 
 logger = logging.getLogger(__name__)
 
-# All optional hardware specification columns that previously had fabricated defaults.
+# All optional hardware specification & nullable provenance columns that must not carry server defaults.
 SPEC_COLUMNS_TO_DROP_DEFAULT: Tuple[Tuple[str, str], ...] = (
     ("cpu_model", "pcie_gen"),
+    ("cpu_model", "score_status"),
+    ("cpu_model", "score_confidence"),
+    ("cpu_model", "active_benchmark_source_record_id"),
     ("cpu", "pcie_gen"),
     ("motherboard", "has_usb_c_header"),
     ("motherboard", "max_recommended_cpu_tdp"),
@@ -42,6 +45,9 @@ SPEC_COLUMNS_TO_DROP_DEFAULT: Tuple[Tuple[str, str], ...] = (
     ("gpu_model", "pcie_lanes"),
     ("gpu_model", "power_connector"),
     ("gpu_model", "min_pcie_cables"),
+    ("gpu_model", "score_status"),
+    ("gpu_model", "score_confidence"),
+    ("gpu_model", "active_benchmark_source_record_id"),
     ("gpu", "pcie_lanes"),
     ("gpu", "power_connector"),
     ("gpu", "min_pcie_cables"),
@@ -195,6 +201,12 @@ def _ensure_postgresql_additive_columns(conn) -> None:
         "ALTER TABLE gpu ADD COLUMN IF NOT EXISTS model_id VARCHAR(50);",
         "ALTER TABLE gpu ADD COLUMN IF NOT EXISTS brand VARCHAR(50);",
         "ALTER TABLE gpu ADD COLUMN IF NOT EXISTS is_reference_only BOOLEAN DEFAULT FALSE;",
+        "ALTER TABLE cpu_model ADD COLUMN IF NOT EXISTS score_status VARCHAR(40);",
+        "ALTER TABLE cpu_model ADD COLUMN IF NOT EXISTS score_confidence VARCHAR(16);",
+        "ALTER TABLE cpu_model ADD COLUMN IF NOT EXISTS active_benchmark_source_record_id VARCHAR(100);",
+        "ALTER TABLE gpu_model ADD COLUMN IF NOT EXISTS score_status VARCHAR(40);",
+        "ALTER TABLE gpu_model ADD COLUMN IF NOT EXISTS score_confidence VARCHAR(16);",
+        "ALTER TABLE gpu_model ADD COLUMN IF NOT EXISTS active_benchmark_source_record_id VARCHAR(100);",
         "ALTER TABLE cpu ADD COLUMN IF NOT EXISTS pcie_gen INT;",
         "ALTER TABLE cpu ADD COLUMN IF NOT EXISTS model_id VARCHAR(50);",
         "ALTER TABLE cpu ADD COLUMN IF NOT EXISTS brand VARCHAR(50);",
@@ -339,6 +351,8 @@ def _ensure_sqlite_additive_columns(conn) -> None:
     """Adds missing columns on legacy SQLite databases without fabricated spec defaults."""
     existing_tables = _sqlite_existing_tables(conn)
     additive_map = [
+        ("cpu_model", [("score_status", "VARCHAR(40)"), ("score_confidence", "VARCHAR(16)"), ("active_benchmark_source_record_id", "VARCHAR(100)")]),
+        ("gpu_model", [("score_status", "VARCHAR(40)"), ("score_confidence", "VARCHAR(16)"), ("active_benchmark_source_record_id", "VARCHAR(100)")]),
         ("gpu", [("model_id", "VARCHAR(50)"), ("brand", "VARCHAR(50)"), ("is_reference_only", "BOOLEAN NOT NULL DEFAULT 0"), ("chipset_search_term", "VARCHAR(50)"), ("vram_gb", "INTEGER"), ("length_mm", "INTEGER"), ("fan_count", "INTEGER"), ("slot_thickness", "NUMERIC(3,1)"), ("power_connector", "VARCHAR(20)"), ("min_pcie_cables", "INTEGER"), ("pcie_lanes", "INTEGER"), ("is_legacy", "BOOLEAN DEFAULT 0")]),
         ("cpu", [("model_id", "VARCHAR(50)"), ("brand", "VARCHAR(50)"), ("is_reference_only", "BOOLEAN NOT NULL DEFAULT 0"), ("pcie_gen", "INTEGER")]),
         ("cooler", [("height_mm", "INTEGER"), ("type", "VARCHAR(20)"), ("rad_size_mm", "INTEGER"), ("max_ram_clearance_mm", "INTEGER")]),

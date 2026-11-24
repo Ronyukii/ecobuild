@@ -15,6 +15,9 @@ class CPUModel(Base):
     cores_total = Column(Integer, nullable=True)
     threads_total = Column(Integer, nullable=True)
     is_reference_only = Column(Boolean, nullable=False, default=False)
+    score_status = Column(String(40), nullable=True)
+    score_confidence = Column(String(16), nullable=True)
+    active_benchmark_source_record_id = Column(String(100), nullable=True)
 
 class CPU(Base):
     __tablename__ = "cpu"
@@ -59,6 +62,9 @@ class GPUModel(Base):
     min_pcie_cables = Column(Integer, nullable=True)
     chipset_search_term = Column(String(50), nullable=True)
     is_reference_only = Column(Boolean, nullable=False, default=False)
+    score_status = Column(String(40), nullable=True)
+    score_confidence = Column(String(16), nullable=True)
+    active_benchmark_source_record_id = Column(String(100), nullable=True)
 
 class GPU(Base):
     __tablename__ = "gpu"

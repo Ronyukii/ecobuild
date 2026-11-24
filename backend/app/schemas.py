@@ -62,6 +62,9 @@ class CPUModelResponse(BaseModel):
     cores_total: Optional[int] = None
     threads_total: Optional[int] = None
     is_reference_only: bool
+    score_status: Optional[str] = None
+    score_confidence: Optional[str] = None
+    active_benchmark_source_record_id: Optional[str] = None
 
 
 class GPUModelResponse(BaseModel):
@@ -81,6 +84,9 @@ class GPUModelResponse(BaseModel):
     min_pcie_cables: Optional[int] = None
     chipset_search_term: Optional[str] = None
     is_reference_only: bool
+    score_status: Optional[str] = None
+    score_confidence: Optional[str] = None
+    active_benchmark_source_record_id: Optional[str] = None
 
 
 # ==============================================================================
