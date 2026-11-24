@@ -369,7 +369,7 @@ def calculate_ground_up_performance(
 HARDWARE_DIMENSIONS = {
     "gpus": {
         "rtx_5090_strix": 358, "rtx_5090_gaming_trio": 340, "rtx_5080_gaming_oc": 315,
-        "rtx_5080_ventus": 305, "rtx_5070_ti_tuf": 305, "rtx_5070_s_twin": 228,
+        "rtx_5080_ventus": 305, "rtx_5070_ti_tuf": 305, "rtx_5070_s_twin": 242,
         "rtx_5070_gaming_oc": 295, "rtx_4090_trio": 337, "rtx_4080_s_gaming_oc": 342,
         "rtx_4070_ti_s_tuf": 305, "rtx_4070_s_twin": 234, "rtx_4070_s_gaming_oc": 300,
         "rtx_4060_twin": 222, "rtx_4060_eagle": 272, "rx_7900_xtx_nitro": 320,

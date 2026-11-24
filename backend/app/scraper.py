@@ -6,6 +6,7 @@ import statistics
 import sys
 import urllib.parse
 from datetime import datetime
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from playwright.async_api import async_playwright
 
@@ -200,10 +201,56 @@ async def scrape_shopee_cdp(page, category: str, model_key: str, raw_name: str, 
         return {"status": "UNAVAILABLE", "price_rm": base_price, "shipping_rm": 0.0, "sample_count": 0, "is_available": False}
 
 
+def select_scrape_targets(db: Session):
+    """
+    Selects retail GPU and CPU products for price synchronization.
+    Explicit reference-only canonical anchors (`is_reference_only IS TRUE`) are
+    excluded from both live scraping and discontinued UNAVAILABLE upserts,
+    while `FALSE` and legacy `NULL` rows remain eligible.
+    """
+    gpus = list(
+        db.query(models.GPU)
+        .filter(
+            or_(
+                models.GPU.is_reference_only.is_(False),
+                models.GPU.is_reference_only.is_(None),
+            )
+        )
+        .all()
+    )
+    discontinued_gpus = []
+    live_items = []
+
+    for gpu in gpus:
+        if getattr(gpu, "is_reference_only", False):
+            continue
+        if getattr(gpu, "is_legacy", False) or gpu.gpu_id in DISCONTINUED_MODELS:
+            discontinued_gpus.append(gpu)
+            continue
+        term = getattr(gpu, "chipset_search_term", None) or gpu.name
+        live_items.append(("GPU", gpu.gpu_id, term, float(gpu.price)))
+
+    cpu_items = list(
+        db.query(models.CPU)
+        .filter(
+            or_(
+                models.CPU.is_reference_only.is_(False),
+                models.CPU.is_reference_only.is_(None),
+            )
+        )
+        .all()
+    )
+    for item in cpu_items:
+        if getattr(item, "is_reference_only", False):
+            continue
+        live_items.append(("CPU", item.cpu_id, item.name, float(item.price)))
+
+    return live_items, discontinued_gpus
+
+
 async def run_global_scraper_pipeline(manual_mode: bool = False):
     db: Session = SessionLocal()
     try:
-        gpus = list(db.query(models.GPU).all())
         categories = [
             ("CPU", models.CPU, "cpu_id"),
             ("Motherboard", models.Motherboard, "mobo_id"),
@@ -231,19 +278,11 @@ async def run_global_scraper_pipeline(manual_mode: bool = False):
                 _upsert_price(db, model_id, "Shopee", base_price, 0.0, True, 0, "ESTIMATED")
                 _upsert_price(db, model_id, "Lazada", base_price, 0.0, True, 0, "ESTIMATED")
 
-        # 2. Queue Volatile Hardware (GPU + CPU)
-        live_items = []
-        for gpu in gpus:
-            if getattr(gpu, 'is_legacy', False) or gpu.gpu_id in DISCONTINUED_MODELS:
-                for plat in ["Shopee", "Lazada"]:
-                    _upsert_price(db, gpu.gpu_id, plat, float(gpu.price), 0.0, False, 0, "UNAVAILABLE")
-                continue
-            term = getattr(gpu, 'chipset_search_term', None) or gpu.name
-            live_items.append(("GPU", gpu.gpu_id, term, float(gpu.price)))
-
-        cpu_items = list(db.query(models.CPU).all())
-        for item in cpu_items:
-            live_items.append(("CPU", item.cpu_id, item.name, float(item.price)))
+        # 2. Queue Volatile Hardware (GPU + CPU), excluding reference-only products
+        live_items, discontinued_gpus = select_scrape_targets(db)
+        for gpu in discontinued_gpus:
+            for plat in ["Shopee", "Lazada"]:
+                _upsert_price(db, gpu.gpu_id, plat, float(gpu.price), 0.0, False, 0, "UNAVAILABLE")
 
         async with async_playwright() as p:
             # ============================================================
