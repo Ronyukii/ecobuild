@@ -7,7 +7,7 @@
     "socket": "LGA1700",
     "tdp_watts": 58,
     "base_score": 14200,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 4,
     "threads_total": 8,
     "is_reference_only": false
@@ -20,7 +20,7 @@
     "socket": "LGA1700",
     "tdp_watts": 58,
     "base_score": 15100,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 4,
     "threads_total": 8,
     "is_reference_only": false
@@ -33,7 +33,7 @@
     "socket": "LGA1700",
     "tdp_watts": 58,
     "base_score": 15800,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 4,
     "threads_total": 8,
     "is_reference_only": false
@@ -46,7 +46,7 @@
     "socket": "LGA1700",
     "tdp_watts": 65,
     "base_score": 19500,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 6,
     "threads_total": 12,
     "is_reference_only": false
@@ -59,7 +59,7 @@
     "socket": "LGA1700",
     "tdp_watts": 125,
     "base_score": 27500,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 10,
     "threads_total": 16,
     "is_reference_only": false
@@ -72,7 +72,7 @@
     "socket": "LGA1700",
     "tdp_watts": 65,
     "base_score": 25500,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 10,
     "threads_total": 16,
     "is_reference_only": false
@@ -85,7 +85,7 @@
     "socket": "LGA1700",
     "tdp_watts": 65,
     "base_score": 31000,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 14,
     "threads_total": 20,
     "is_reference_only": false
@@ -98,7 +98,7 @@
     "socket": "LGA1700",
     "tdp_watts": 125,
     "base_score": 37800,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 14,
     "threads_total": 20,
     "is_reference_only": false
@@ -111,7 +111,7 @@
     "socket": "LGA1700",
     "tdp_watts": 65,
     "base_score": 26200,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 10,
     "threads_total": 16,
     "is_reference_only": false
@@ -124,7 +124,7 @@
     "socket": "LGA1700",
     "tdp_watts": 125,
     "base_score": 39000,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 14,
     "threads_total": 20,
     "is_reference_only": false
@@ -137,7 +137,7 @@
     "socket": "LGA1700",
     "tdp_watts": 125,
     "base_score": 33800,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 12,
     "threads_total": 20,
     "is_reference_only": false
@@ -150,7 +150,7 @@
     "socket": "LGA1700",
     "tdp_watts": 253,
     "base_score": 45800,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 16,
     "threads_total": 24,
     "is_reference_only": false
@@ -163,7 +163,7 @@
     "socket": "LGA1700",
     "tdp_watts": 253,
     "base_score": 51800,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 20,
     "threads_total": 28,
     "is_reference_only": false
@@ -176,7 +176,7 @@
     "socket": "LGA1700",
     "tdp_watts": 253,
     "base_score": 59000,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 24,
     "threads_total": 32,
     "is_reference_only": false
@@ -189,7 +189,7 @@
     "socket": "LGA1700",
     "tdp_watts": 253,
     "base_score": 60500,
-    "pcie_gen": 4,
+    "pcie_gen": 5,
     "cores_total": 24,
     "threads_total": 32,
     "is_reference_only": false
