@@ -2,7 +2,7 @@
 
 **Date:** 3 December 2026  
 **Authorization:** User approval of Stage 2B recommended options (`S2B-D1`–`S2B-D7` in `reports/STAGE2B_GPU_SCORE_RECONCILIATION_AND_IMPACT.md`)  
-**Scope:** Canonical & retail fallback `nv_rtx_5080` score reconciliation, provenance registry update, test suite alignment, and offline validation. **Zero** changes to engine code, schema validators, migrations, CPUs, other GPUs, or Neon/PostgreSQL staging/production databases.
+**Scope:** Canonical & retail fallback `nv_rtx_5080` score reconciliation, provenance registry update, test suite alignment, offline validation, and executed Neon staging sync documentation (Runs #5 & #6 on 3 December 2026). **Zero** changes to engine code, schema validators, migrations, CPUs, other GPUs, or unapproved database tables.
 
 ---
 
@@ -63,10 +63,24 @@
 
 ---
 
-## 4. Manual Neon Staging Checklist — Future Sync (Not Executed)
+## 4. Executed Neon Staging Verification (Runs #5 & #6 — Completed 3 December 2026)
 
-When ready to propagate Stage 2C (`nv_rtx_5080 = 32223`, `rtx_5080_gaming_oc = 32223`, `rtx_5080_ventus = 32223`, `score_confidence = 'HIGH'`) to `ecobuild-migration-test` (`neondb`) with explicit user authorization:
-- [ ] Run isolated `seed_database_from_dir(clean=False)` with `gpu_models.json`, `gpus.json`, and `benchmark_score_provenance.v1.json` verified against the post-edit SHA-256 hashes above.
-- [ ] Verify `gpu_model.nv_rtx_5080`: `base_score = 32223`, `score_status = 'PROVISIONAL'`, `score_confidence = 'HIGH'`, `active_benchmark_source_record_id = NULL`.
-- [ ] Verify `gpu.rtx_5080_gaming_oc` and `gpu.rtx_5080_ventus`: `base_score = 32223`.
-- [ ] Verify all other `22` `gpu_model` rows, all `29` `cpu_model` rows, and all non-RTX-5080 retail/pricing rows remain unchanged, followed by a repeat idempotency check.
+Executed on Neon staging branch `ecobuild-migration-test` (`neondb`) using isolated `seed_database_from_dir(clean=False)` supplying only `gpu_models.json`, `gpus.json`, and `benchmark_score_provenance.v1.json`.
+
+- **Captured Evidence Files (`D:\Projects\CSP600\ecobuild_staging_evidence\Stage2C\`):**
+  - `run5_pre.json`: captured `2026-12-03T07:29:13.742218+00:00` (SHA-256: `f261e8ee456d7850639ffa0b9b7f8d627452c1401e36c650fc822273acdb4357`)
+  - `run5_post.json`: captured `2026-12-03T07:29:15.233106+00:00` (SHA-256: `457f6d92ccb03043d99c7ca6cb79f8bdc3b4b05549f66a0d11bb6e81750c61c8`)
+  - `run6_post.json`: captured `2026-12-03T07:29:36.888063+00:00` (SHA-256: `15bb1d37bc5f842b0cd299ebb9d1459d98380058207fba244bfd6650d993f6b9`)
+
+- **Verified Post-Commit Mutations (`run5_pre` -> `run5_post`):**
+  - `gpu_model.nv_rtx_5080`: `base_score = 32223` (was `36000`), `score_status = "PROVISIONAL"`, `score_confidence = "HIGH"` (was `"MEDIUM"`), `active_benchmark_source_record_id = null`.
+  - Retail `gpu`: `rtx_5080_gaming_oc = 32223` (was `36000`), `rtx_5080_ventus = 32223` (was `35800`).
+  - Fingerprint diff: only the 3 expected GPU fingerprints changed — `gpu:full` (`ae17efcfcf77` -> `a00b64a6c40d`), `gpu_model:full` (`38e5b7e2e852` -> `d338a4d60c8a`), and `gpu_model:non_provenance` (`aa9b9961c283` -> `5a436b3a6174`). All remaining 12/15 fingerprints and 12/13 table counts (`case: 14`, `cooler: 14`, `cpu: 29`, `cpu_model: 29`, `feedback_report: 1`, `gpu_model: 23`, `motherboard: 19`, `psu: 16`, `ram: 13`, `scraped_price: 464`, `storage: 12`, `visitor_stat: 96`) stayed identical.
+
+- **Wrapper Script Verification Note (Benign):** Run #5 printed `FAILED_POST_COMMIT_VERIFICATION` solely because the wrapper script hardcoded `'gpus': 21` (actual `gpus.json` contains `28` rows) and expected zero row-count growth while `clean=False` legitimately backfilled `1` missing retail GPU row (`gpu: 27 -> 28 -> 28`).
+- **Run #6 Idempotency Result:** `status = "PASSED"`, `committed = true`, `idempotency_verified = true`, `drifted_fingerprints = []` (`0/15` drifted between `run5_post.json` and `run6_post.json`), and all `13/13` row counts remained identical (`gpu: 28 -> 28`).
+
+- [x] Run isolated `seed_database_from_dir(clean=False)` with `gpu_models.json`, `gpus.json`, and `benchmark_score_provenance.v1.json` verified against the post-edit SHA-256 hashes above.
+- [x] Verify `gpu_model.nv_rtx_5080`: `base_score = 32223`, `score_status = 'PROVISIONAL'`, `score_confidence = 'HIGH'`, `active_benchmark_source_record_id = NULL`.
+- [x] Verify `gpu.rtx_5080_gaming_oc` and `gpu.rtx_5080_ventus`: `base_score = 32223`.
+- [x] Verify all other `22` `gpu_model` rows, all `29` `cpu_model` rows, and all non-RTX-5080 retail/pricing rows remain unchanged, followed by a repeat idempotency check.

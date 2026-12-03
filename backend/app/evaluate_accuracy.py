@@ -42,14 +42,18 @@ DEFAULT_HOLDOUT_DATASET = DATA_DIR / "validation_holdout_dataset.json"
 EVALUATOR_SCHEMA_VERSION = "2.5.0"
 PROVENANCE_CALIBRATION_IN_SAMPLE = "CALIBRATION_IN_SAMPLE"
 PROVENANCE_INTERNAL_CALIBRATION_ANCHOR = "INTERNAL_CALIBRATION_ANCHOR"
+PROVENANCE_INDEPENDENT_HOLDOUT = "INDEPENDENT_HOLDOUT"
 
 
 def classify_calibration_provenance(record: Dict[str, Any]) -> str:
     """
-    Distinguishes external reviewer-provenanced calibration records (CALIBRATION_IN_SAMPLE)
-    from internal calibration anchors (INTERNAL_CALIBRATION_ANCHOR) without altering
+    Distinguishes independent out-of-sample holdout records (INDEPENDENT_HOLDOUT),
+    external reviewer-provenanced calibration records (CALIBRATION_IN_SAMPLE),
+    and internal calibration anchors (INTERNAL_CALIBRATION_ANCHOR) without altering
     original observations or fabricating missing provenance.
     """
+    if str(record.get("dataset_role") or "").strip().lower() == "independent_validation":
+        return PROVENANCE_INDEPENDENT_HOLDOUT
     prov = record.get("provenance", {}) or {}
     source_title = str(prov.get("source_title") or "").strip().lower()
     notes = str(prov.get("notes") or "").strip().lower()
@@ -393,11 +397,13 @@ def evaluate_dataset(
             "error_1pct_fps": round(err_low, 1) if err_low is not None else None,
             "ape_1pct_pct": round(ape_low, 2) if ape_low is not None else None,
             "source_title": prov.get("source_title", "Unknown"),
+            "source_url": prov.get("source_url"),
             "publisher": prov.get("publisher"),
             "preset": prov.get("preset"),
             "test_method": prov.get("test_method"),
             "metric_type": prov.get("metric_type"),
             "driver_version": env.get("driver_version"),
+            "thermal_status": sim.get("thermal_status"),
             "eligibility": prov.get("eligibility", "unverified"),
             "notes": prov.get("notes")
         })
@@ -443,10 +449,18 @@ def evaluate_dataset(
 
     provenanced_count = sum(1 for r in results if r["provenance_class"] == PROVENANCE_CALIBRATION_IN_SAMPLE)
     anchor_count = sum(1 for r in results if r["provenance_class"] == PROVENANCE_INTERNAL_CALIBRATION_ANCHOR)
+    holdout_class_count = sum(1 for r in results if r["provenance_class"] == PROVENANCE_INDEPENDENT_HOLDOUT)
+    dataset_role = benchmarks[0].get("dataset_role", "calibration_in_sample")
+    by_class = {
+        PROVENANCE_CALIBRATION_IN_SAMPLE: provenanced_count,
+        PROVENANCE_INTERNAL_CALIBRATION_ANCHOR: anchor_count,
+    }
+    if dataset_role == "independent_validation":
+        by_class[PROVENANCE_INDEPENDENT_HOLDOUT] = holdout_class_count
 
     return {
         "dataset_path": str(dataset_path),
-        "dataset_role": benchmarks[0].get("dataset_role", "calibration_in_sample"),
+        "dataset_role": dataset_role,
         "sample_size": len(results),
         "avg_metrics": avg_metrics,
         "low_metrics": low_metrics,
@@ -456,10 +470,7 @@ def evaluate_dataset(
             "total_cases": len(results),
             "provenanced_calibration_cases": provenanced_count,
             "internal_calibration_anchors": anchor_count,
-            "by_class": {
-                PROVENANCE_CALIBRATION_IN_SAMPLE: provenanced_count,
-                PROVENANCE_INTERNAL_CALIBRATION_ANCHOR: anchor_count,
-            },
+            "by_class": by_class,
             "holdout_cases": holdout_count,
             "holdout_status": holdout_status,
         },
@@ -650,6 +661,19 @@ def build_evaluation_payload(
     holdout_count = prov_summary["holdout_cases"]
     holdout_status = prov_summary["holdout_status"]
 
+    dataset_role = eval_res.get("dataset_role", "calibration_in_sample")
+    if dataset_role == "independent_validation":
+        calibration_scope_disclosure = (
+            f"These {eval_res['sample_size']} benchmark configurations are independent out-of-sample "
+            "holdout validation cases sourced from primary published reviews (never used during internal parameter tuning)."
+        )
+    else:
+        calibration_scope_disclosure = (
+            f"These {eval_res['sample_size']} benchmark configurations are in-sample calibration data "
+            f"({prov_cnt} with external reviewer provenance and {anchor_cnt} internal calibration anchors "
+            "without external source details). They show calibration convergence rather than independent validation."
+        )
+
     return {
         "metadata": {
             "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -661,7 +685,7 @@ def build_evaluation_payload(
             "holdout_cases": holdout_count,
             "holdout_status": holdout_status,
             "engine_version": "2.1 (Decoupled Frame-Time Pipeline)",
-            "dataset_role": eval_res.get("dataset_role", "calibration_in_sample"),
+            "dataset_role": dataset_role,
             "evaluation_mode": eval_mode,
         },
         "provenance_summary": prov_summary,
@@ -690,11 +714,7 @@ def build_evaluation_payload(
         "by_resolution": eval_res.get("by_resolution", {}),
         "cases": cases,
         "disclosures": {
-            "calibration_scope": (
-                f"These {eval_res['sample_size']} benchmark configurations are in-sample calibration data "
-                f"({prov_cnt} with external reviewer provenance and {anchor_cnt} internal calibration anchors "
-                "without external source details). They show calibration convergence rather than independent validation."
-            ),
+            "calibration_scope": calibration_scope_disclosure,
             "holdout_status": holdout_status,
             "thermal_status": (
                 "Thermal results are computed using an analytical Lumped-Element Thermal Model (LETM) "

@@ -466,11 +466,13 @@ class EvaluationCaseItem(BaseModel):
     error_1pct_fps: Optional[float] = None
     ape_1pct_pct: Optional[float] = None
     source_title: str
+    source_url: Optional[str] = None
     publisher: Optional[str] = None
     preset: Optional[str] = None
     test_method: Optional[str] = None
     metric_type: Optional[str] = None
     driver_version: Optional[str] = None
+    thermal_status: Optional[str] = None
     eligibility: Optional[str] = "unverified"
     notes: Optional[str] = None
 

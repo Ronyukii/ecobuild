@@ -2262,6 +2262,24 @@ def get_evaluation_metrics(db: Session = Depends(get_db)):
     raise HTTPException(status_code=503, detail="Evaluation dataset is unavailable. Please verify calibration fixtures or run POST /seed first.")
 
 
+@app.get("/evaluation/holdout", response_model=schemas.EvaluationMetricsResponse)
+def get_holdout_evaluation_metrics(db: Session = Depends(get_db)):
+    """
+    Read-only live evaluation against the independent out-of-sample holdout dataset
+    (validation_holdout_dataset.json) without touching model calibration or DB state.
+    """
+    live_results = compute_live_evaluation_metrics(
+        db=db,
+        dataset_path=DATA_DIR / "validation_holdout_dataset.json",
+        holdout_path=DATA_DIR / "validation_holdout_dataset.json",
+        data_dir=DATA_DIR,
+    )
+    if live_results:
+        return live_results
+
+    raise HTTPException(status_code=503, detail="Holdout evaluation dataset is unavailable.")
+
+
 @app.get("/provenance/registry")
 def get_provenance_registry(db: Session = Depends(get_db)):
     """

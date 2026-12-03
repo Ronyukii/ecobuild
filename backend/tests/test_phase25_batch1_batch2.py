@@ -965,14 +965,14 @@ class TestEvaluationContractAndProvenance:
         assert long_cpu_name in res["cases"][0]["hardware"]
         assert long_gpu_name in res["cases"][0]["hardware"]
 
-    def test_provenance_distinction_12_vs_7_and_empty_holdout(self):
+    def test_provenance_distinction_12_vs_7_and_active_holdout(self):
         eval_res = evaluate_dataset(dataset_path=DEFAULT_CALIBRATION_DATASET, offline=True)
         prov = eval_res["provenance_summary"]
         assert prov["total_cases"] == 19
         assert prov["provenanced_calibration_cases"] == 12
         assert prov["internal_calibration_anchors"] == 7
-        assert prov["holdout_cases"] == 0
-        assert prov["holdout_status"] == "PENDING — 0 independent holdout cases"
+        assert prov["holdout_cases"] == 12
+        assert prov["holdout_status"] == "ACTIVE — 12 independent holdout cases"
 
         expected_anchors = {"VAL-05", "VAL-06", "VAL-07", "VAL-13", "VAL-14", "VAL-16", "VAL-19"}
         actual_anchors = {c["id"] for c in eval_res["cases"] if c["provenance_class"] == PROVENANCE_INTERNAL_CALIBRATION_ANCHOR}
@@ -981,7 +981,7 @@ class TestEvaluationContractAndProvenance:
         assert len(actual_prov) == 12
 
         holdout = json.loads(DEFAULT_HOLDOUT_DATASET.read_text(encoding="utf-8"))
-        assert holdout == []
+        assert len(holdout) == 12
 
     def test_evaluation_endpoint_matches_evaluator_and_ignores_stale_artifact(self, tmp_path, monkeypatch):
         temp_data = tmp_path / "data"
@@ -1024,7 +1024,20 @@ class TestEvaluationContractAndProvenance:
             assert api_payload["metrics"]["fps_1pct_low"]["mape"] == offline_eval["low_metrics"]["mape"]
             assert api_payload["metrics"]["fps_1pct_low"]["r2"] == offline_eval["low_metrics"]["r2"]
             assert [c["hardware"] for c in api_payload["cases"]] == [c["hardware"] for c in offline_eval["cases"]]
-            assert api_payload["disclosures"]["holdout_status"] == "PENDING — 0 independent holdout cases"
+            assert api_payload["disclosures"]["holdout_status"] == "ACTIVE — 12 independent holdout cases"
+
+            holdout_api_payload = app_main.get_holdout_evaluation_metrics(db=db)
+            holdout_offline_eval = evaluate_dataset(
+                dataset_path=temp_data / "validation_holdout_dataset.json",
+                offline=True,
+                data_dir=temp_data,
+                holdout_path=temp_data / "validation_holdout_dataset.json",
+            )
+            assert holdout_api_payload["metadata"]["sample_size"] == 12
+            assert holdout_api_payload["metadata"]["sample_size"] == holdout_offline_eval["sample_size"]
+            assert holdout_api_payload["metrics"]["average_fps"]["mae"] == holdout_offline_eval["avg_metrics"]["mae"]
+            assert holdout_api_payload["metrics"]["fps_1pct_low"]["mae"] == holdout_offline_eval["low_metrics"]["mae"]
+            assert [c["id"] for c in holdout_api_payload["cases"]] == [c["id"] for c in holdout_offline_eval["cases"]]
         finally:
             db.close()
             eng.dispose()

@@ -72,14 +72,30 @@ class TestWave2EvaluationIntegrity:
                 assert r["provenance"]["preset"] is not None
                 assert r["provenance"]["test_method"] is not None
 
-    def test_validation_holdout_dataset_remains_empty(self):
-        """Independent holdout collection must remain an empty array until approved."""
+    def test_validation_holdout_dataset_integrity_and_schema_compliance(self):
+        """Independent holdout collection must contain 12 verified schema-v2 records with zero calibration overlap."""
         assert DEFAULT_HOLDOUT_DATASET.exists(), "validation_holdout_dataset.json must exist"
         with open(DEFAULT_HOLDOUT_DATASET, "r", encoding="utf-8") as f:
             records = json.load(f)
+        with open(DEFAULT_CALIBRATION_DATASET, "r", encoding="utf-8") as f:
+            cal_records = json.load(f)
 
         assert isinstance(records, list), "Holdout dataset must be a list"
-        assert len(records) == 0, f"Holdout dataset must be empty ([]), but contains {len(records)} records"
+        assert len(records) == 12, f"Expected 12 independent holdout records, found {len(records)}"
+
+        cal_ids = {r["id"] for r in cal_records}
+        seen_ids = set()
+        for r in records:
+            assert r["id"] not in cal_ids, f"Holdout ID {r['id']} overlaps calibration dataset"
+            assert r["id"] not in seen_ids, f"Duplicate holdout ID {r['id']}"
+            seen_ids.add(r["id"])
+            assert r["dataset_role"] == "independent_validation"
+            assert r["measurement_origin"] == "direct_measurement"
+            assert r["ref_avg_fps"] > 0
+            assert r["ref_1pct_low"] is not None and r["ref_1pct_low"] > 0
+            assert r["provenance"]["eligibility"] == "holdout_eligible"
+            assert str(r["provenance"]["source_url"] or "").startswith("https://")
+            assert r["provenance"]["publisher"] == "TechPowerUp"
 
     def test_benchmark_schema_v2_structure(self):
         """benchmark_schema.v2.json must enforce role separation and optional test environment."""
@@ -151,11 +167,28 @@ class TestWave2EvaluationIntegrity:
         assert "Integrity check failed" in str(exc_info.value)
         assert "nonexistent_cpu_999" in str(exc_info.value)
 
-    def test_offline_evaluator_empty_holdout(self):
-        """Evaluating the empty holdout dataset must return sample_size == 0 safely."""
-        eval_res = evaluate_dataset(dataset_path=DEFAULT_HOLDOUT_DATASET, offline=True)
+    def test_offline_evaluator_empty_holdout(self, tmp_path):
+        """Evaluating an empty holdout dataset must return sample_size == 0 safely."""
+        empty_holdout = tmp_path / "empty_holdout.json"
+        empty_holdout.write_text("[]", encoding="utf-8")
+        eval_res = evaluate_dataset(dataset_path=empty_holdout, offline=True)
         assert eval_res["sample_size"] == 0
         assert eval_res["status"] == "EMPTY"
+
+    def test_offline_evaluator_on_holdout_dataset(self):
+        """Offline evaluation must process all 12 independent holdout cases and expose source_url & thermal_status."""
+        eval_res = evaluate_dataset(dataset_path=DEFAULT_HOLDOUT_DATASET, offline=True)
+
+        assert eval_res["sample_size"] == 12
+        assert eval_res["dataset_role"] == "independent_validation"
+        assert eval_res["avg_metrics"]["n"] == 12
+        assert eval_res["low_metrics"]["n"] == 12
+        assert eval_res["provenance_summary"]["holdout_cases"] == 12
+        assert eval_res["provenance_summary"]["holdout_status"] == "ACTIVE — 12 independent holdout cases"
+
+        for case in eval_res["cases"]:
+            assert str(case.get("source_url") or "").startswith("https://")
+            assert case.get("thermal_status")
 
     def test_artifacts_exist_and_contain_required_disclosures(self):
         """Calibration report and LaTeX table must exist and contain honest disclosures."""
@@ -169,7 +202,7 @@ class TestWave2EvaluationIntegrity:
 
         md_content = md_path.read_text(encoding="utf-8")
         assert "In-Sample Calibration" in md_content
-        assert "PENDING" in md_content
+        assert "ACTIVE — 12 independent holdout cases" in md_content
         assert "1% Low FPS" in md_content
 
         with open(json_path, "r", encoding="utf-8") as f:
@@ -178,4 +211,4 @@ class TestWave2EvaluationIntegrity:
         assert "average_fps" in res_data["metrics"]
         assert "fps_1pct_low" in res_data["metrics"]
         assert "LETM" in res_data["disclosures"]["thermal_status"]
-        assert "PENDING" in res_data["disclosures"]["holdout_status"]
+        assert res_data["disclosures"]["holdout_status"] == "ACTIVE — 12 independent holdout cases"

@@ -1,14 +1,14 @@
 # EcoBuild Prediction Engine — In-Sample Model Calibration Report
 
-**Date:** November 2026
-**Dataset Role:** In-Sample Calibration Dataset (Internal Parameter Tuning)
-**Target System:** EcoBuild Heuristic Performance Engine (`real_engine.py`)
-**Sample Size:** 19 In-Sample Configurations (12 External Reviewer-Provenanced, 7 Internal Calibration Anchors)
-**Independent Holdout:** PENDING — 0 independent holdout cases
+**Date:** December 2026  
+**Dataset Role:** In-Sample Calibration Dataset (Internal Parameter Tuning)  
+**Target System:** EcoBuild Heuristic Performance Engine (`real_engine.py`)  
+**Sample Size:** 19 In-Sample Configurations (12 External Reviewer-Provenanced, 7 Internal Calibration Anchors)  
+**Independent Holdout:** ACTIVE — 12 independent holdout cases  
 
-> **Academic Integrity Disclosure:**
-> These 19 in-sample benchmark records (12 external reviewer-provenanced and 7 internal calibration anchors) were used during internal parameter tuning. They demonstrate calibration convergence, not independent validation.
-> Out-of-sample holdout validation remains **PENDING — 0 independent holdout cases** until independently collected holdout cases are approved.
+> **Academic Integrity Disclosure:**  
+> These 19 in-sample benchmark records (12 external reviewer-provenanced and 7 internal calibration anchors) were used during internal parameter tuning. They demonstrate calibration convergence, not independent validation.  
+> Out-of-sample holdout validation remains **ACTIVE — 12 independent holdout cases** until independently collected holdout cases are approved.
 
 ## 1. Summary of Statistical Accuracy Metrics
 

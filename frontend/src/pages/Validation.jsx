@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import AlgorithmicInspector from "../components/AlgorithmicInspector";
 import EmbeddedValidationSection from "../components/EmbeddedValidationSection";
+import HoldoutValidationSection from "../components/HoldoutValidationSection";
 import ProvenanceExplorerSection from "../components/ProvenanceExplorerSection";
 import { API_STATUS } from "../utils/uiStateHelpers";
 
@@ -46,7 +47,10 @@ export default function Validation({
         apiStatus={apiStatus}
       />
 
-      {/* 2. Active Simulation Telemetry Inspector (live derivation from /simulate) */}
+      {/* 2. Live Independent Out-of-Sample Holdout Validation (/evaluation/holdout) */}
+      <HoldoutValidationSection backendUrl={backendUrl} />
+
+      {/* 3. Active Simulation Telemetry Inspector (live derivation from /simulate) */}
       <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -82,7 +86,7 @@ export default function Validation({
         )}
       </section>
 
-      {/* 3. Live In-Sample Calibration Audit (/evaluation/metrics) */}
+      {/* 4. Live In-Sample Calibration Audit (/evaluation/metrics) */}
       <EmbeddedValidationSection backendUrl={backendUrl} />
     </div>
   );
