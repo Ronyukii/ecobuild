@@ -35,11 +35,14 @@ from . import models, schemas
 from .prompt_parser import parse_user_build_prompt
 from .real_engine import (
     GAME_PROFILES,
+    REFERENCE_CPU_SCORE,
+    REFERENCE_GPU_SCORE,
     SUPPORTED_RESOLUTIONS,
     calculate_ground_up_performance,
     calculate_heuristic_performance,
     check_physical_clearances,
 )
+from .score_provenance import PROVENANCE_FILENAME, load_score_provenance_file
 from .scraper import run_global_scraper_pipeline
 from .catalog_seeder import _seed_database_from_dir
 
@@ -2257,6 +2260,128 @@ def get_evaluation_metrics(db: Session = Depends(get_db)):
         return live_results
 
     raise HTTPException(status_code=503, detail="Evaluation dataset is unavailable. Please verify calibration fixtures or run POST /seed first.")
+
+
+@app.get("/provenance/registry")
+def get_provenance_registry(db: Session = Depends(get_db)):
+    """
+    Strictly read-only endpoint exposing the validated benchmark score provenance
+    registry together with live database parity telemetry for presentation and audit.
+    """
+    prov_path = DATA_DIR / PROVENANCE_FILENAME
+    try:
+        registry = load_score_provenance_file(prov_path)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Benchmark provenance registry unavailable: {exc}",
+        )
+
+    records = registry.get("records")
+    if not isinstance(records, list):
+        raise HTTPException(status_code=503, detail="Provenance registry malformed: records must be a list.")
+
+    cpu_rows = db.query(models.CPUModel).all()
+    gpu_rows = db.query(models.GPUModel).all()
+    db_map = {
+        **{("CPU", row.model_id): row for row in cpu_rows},
+        **{("GPU", row.model_id): row for row in gpu_rows},
+    }
+
+    status_counts = {
+        "PROVISIONAL": 0,
+        "ENGINE_ANCHOR_UNDOCUMENTED": 0,
+        "LEGACY_UNVERIFIED": 0,
+        "VERIFIED_BASELINE": 0,
+    }
+    confidence_counts = {"HIGH": 0, "MEDIUM": 0, "LOW": 0, "UNSET": 0}
+    qualification_counts = {
+        "ELIGIBLE_CANDIDATE": 0,
+        "CONDITIONALLY_ELIGIBLE": 0,
+        "OBSERVATION_ONLY": 0,
+    }
+
+    enriched_records: List[Dict[str, Any]] = []
+    cpu_count = 0
+    gpu_count = 0
+    total_observations = 0
+    db_synced_models = 0
+    db_out_of_sync_models = 0
+
+    for rec in records:
+        cat = rec.get("hardware_category")
+        cid = rec.get("canonical_model_id")
+        if cat == "CPU":
+            cpu_count += 1
+        elif cat == "GPU":
+            gpu_count += 1
+
+        status_val = rec.get("score_status") or "LEGACY_UNVERIFIED"
+        status_counts[status_val] = status_counts.get(status_val, 0) + 1
+
+        conf_val = rec.get("evidence_confidence")
+        conf_key = conf_val if conf_val in confidence_counts else "UNSET"
+        confidence_counts[conf_key] += 1
+
+        observations = rec.get("observations") or []
+        total_observations += len(observations)
+        for obs in observations:
+            qual = (obs.get("test_configuration") or {}).get("research_qualification")
+            if qual in qualification_counts:
+                qualification_counts[qual] += 1
+
+        db_row = db_map.get((cat, cid))
+        db_present = db_row is not None
+        db_in_sync = bool(
+            db_row is not None
+            and db_row.base_score == rec.get("current_base_score")
+            and db_row.score_status == rec.get("score_status")
+            and db_row.score_confidence == rec.get("evidence_confidence")
+            and db_row.active_benchmark_source_record_id == rec.get("active_source_record_id")
+        )
+        if db_in_sync:
+            db_synced_models += 1
+        else:
+            db_out_of_sync_models += 1
+
+        enriched_records.append(
+            {
+                **rec,
+                "db_present": db_present,
+                "db_base_score": db_row.base_score if db_row is not None else None,
+                "db_score_status": db_row.score_status if db_row is not None else None,
+                "db_score_confidence": db_row.score_confidence if db_row is not None else None,
+                "db_active_source_record_id": (
+                    db_row.active_benchmark_source_record_id if db_row is not None else None
+                ),
+                "db_in_sync": db_in_sync,
+            }
+        )
+
+    return {
+        "schema_version": registry.get("schema_version"),
+        "artifact_id": registry.get("artifact_id"),
+        "description": registry.get("description"),
+        "generated_at_utc": registry.get("generated_at_utc"),
+        "engine_anchors": {
+            "gpu": {"model_id": "nv_rtx_4070", "base_score": REFERENCE_GPU_SCORE},
+            "cpu": {"model_id": "amd_ryzen_7_7800x3d", "base_score": REFERENCE_CPU_SCORE},
+        },
+        "summary": {
+            "total_models": len(enriched_records),
+            "cpu_count": cpu_count,
+            "gpu_count": gpu_count,
+            "status_counts": status_counts,
+            "confidence_counts": confidence_counts,
+            "total_observations": total_observations,
+            "qualification_counts": qualification_counts,
+            "db_total_models": len(cpu_rows) + len(gpu_rows),
+            "db_synced_models": db_synced_models,
+            "db_out_of_sync_models": db_out_of_sync_models,
+        },
+        "records": enriched_records,
+    }
+
 
 @app.post("/scrape")
 def trigger_live_market_scraper():

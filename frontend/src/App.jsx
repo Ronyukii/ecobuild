@@ -14,6 +14,7 @@ import Catalog from "./pages/Catalog";
 import Diagnostics from "./pages/Diagnostics";
 import AnnouncementBar from "./components/AnnouncementBar";
 import Energy from "./pages/Energy";
+import Validation from "./pages/Validation";
 import {
   API_STATUS,
   checkBackendHealth,
@@ -328,6 +329,17 @@ function App() {
                 <Energy
                   build={currentBuild}
                   db={dbComponents}
+                />
+              }
+            />
+            <Route
+              path="/validation"
+              element={
+                <Validation
+                  backendUrl={BACKEND_URL}
+                  db={dbComponents}
+                  apiStatus={apiStatus}
+                  result={simState.result}
                 />
               }
             />

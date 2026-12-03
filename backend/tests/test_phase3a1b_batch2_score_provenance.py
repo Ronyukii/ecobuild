@@ -1453,3 +1453,57 @@ class TestScoreProvenanceAPICompatibilityAndInvariance:
         finally:
             db.close()
             eng.dispose()
+
+    def test_provenance_registry_endpoint_exposes_live_db_parity_and_observations(self, tmp_path):
+        eng, _Session, db = _make_seeded_temp_db(tmp_path)
+        try:
+            payload = app_main.get_provenance_registry(db=db)
+            assert payload["schema_version"] == "1.0.0"
+            assert payload["artifact_id"] == "benchmark_score_provenance.v1"
+
+            summary = payload["summary"]
+            assert summary["total_models"] == 52
+            assert summary["cpu_count"] == 29
+            assert summary["gpu_count"] == 23
+            assert summary["total_observations"] == 36
+            assert summary["status_counts"] == {
+                "PROVISIONAL": 6,
+                "ENGINE_ANCHOR_UNDOCUMENTED": 1,
+                "LEGACY_UNVERIFIED": 45,
+                "VERIFIED_BASELINE": 0,
+            }
+            assert summary["qualification_counts"] == {
+                "ELIGIBLE_CANDIDATE": 11,
+                "CONDITIONALLY_ELIGIBLE": 16,
+                "OBSERVATION_ONLY": 9,
+            }
+            assert summary["db_total_models"] == 52
+            assert summary["db_synced_models"] == 52
+            assert summary["db_out_of_sync_models"] == 0
+
+            rec_map = {(r["hardware_category"], r["canonical_model_id"]): r for r in payload["records"]}
+            rtx5080 = rec_map[("GPU", "nv_rtx_5080")]
+            assert rtx5080["current_base_score"] == 32223
+            assert rtx5080["db_present"] is True
+            assert rtx5080["db_base_score"] == 32223
+            assert rtx5080["db_score_status"] == "PROVISIONAL"
+            assert rtx5080["db_score_confidence"] == "HIGH"
+            assert rtx5080["db_in_sync"] is True
+            assert len(rtx5080["observations"]) == 4
+
+            # Mutate live DB row only to verify read-only endpoint exposes DB-vs-registry divergence cleanly
+            row_5080 = db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_5080").first()
+            row_5080.base_score = 36000
+            row_5080.score_confidence = "MEDIUM"
+            db.commit()
+
+            drift_payload = app_main.get_provenance_registry(db=db)
+            assert drift_payload["summary"]["db_synced_models"] == 51
+            assert drift_payload["summary"]["db_out_of_sync_models"] == 1
+            drift_rec = next(r for r in drift_payload["records"] if r["canonical_model_id"] == "nv_rtx_5080")
+            assert drift_rec["current_base_score"] == 32223
+            assert drift_rec["db_base_score"] == 36000
+            assert drift_rec["db_in_sync"] is False
+        finally:
+            db.close()
+            eng.dispose()

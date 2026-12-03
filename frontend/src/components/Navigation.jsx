@@ -14,6 +14,7 @@ export default function Navigation({ result, apiStatus = API_STATUS.CHECKING }) 
     { name: "Hardware Catalog", path: "/catalog" },
     { name: "Diagnostics", path: "/diagnostics" },
     { name: "TNB & Energy", path: "/energy" },
+    { name: "Verification", path: "/validation" },
   ];
 
   return (
