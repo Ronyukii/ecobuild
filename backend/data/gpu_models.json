@@ -20,7 +20,7 @@
     "name": "NVIDIA GeForce RTX 5080",
     "brand": "NVIDIA",
     "architecture": "Blackwell",
-    "base_score": 36000,
+    "base_score": 32223,
     "tdp_watts": 360,
     "vram_gb": 16,
     "bus_width_bits": 256,

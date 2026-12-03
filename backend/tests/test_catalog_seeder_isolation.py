@@ -43,6 +43,15 @@ from app.score_provenance import PROVENANCE_FILENAME, load_score_provenance_file
 
 DATA_DIR = BACKEND_DIR / "data"
 
+STAGE2A_PILOT_GPU_CONFIDENCE = {
+    "nv_rtx_4070": "MEDIUM",
+    "nv_rtx_4060": "MEDIUM",
+    "nv_rtx_4080_super": "HIGH",
+    "nv_rtx_5080": "HIGH",
+    "amd_rx_7800_xt": "HIGH",
+    "intel_arc_b580": "MEDIUM",
+}
+
 
 def _make_sqlite_session(db_path: Path):
     eng = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
@@ -219,13 +228,17 @@ class TestIsolatedSeederBehaviorParity:
 
             all_rows = cpus + gpus
             anchors = [r for r in all_rows if r.score_status == "ENGINE_ANCHOR_UNDOCUMENTED"]
+            provisional = [r for r in all_rows if r.score_status == "PROVISIONAL"]
             legacy = [r for r in all_rows if r.score_status == "LEGACY_UNVERIFIED"]
             assert {(r.model_id, r.base_score) for r in anchors} == {
                 ("amd_ryzen_7_7800x3d", 42000),
-                ("nv_rtx_4070", 18000),
             }
-            assert len(legacy) == 50
-            assert all(r.score_confidence is None for r in all_rows)
+            assert {r.model_id: r.score_confidence for r in provisional} == STAGE2A_PILOT_GPU_CONFIDENCE
+            rtx_4070 = next(r for r in gpus if r.model_id == "nv_rtx_4070")
+            assert rtx_4070.score_status == "PROVISIONAL"
+            assert rtx_4070.base_score == 18000
+            assert len(legacy) == 45
+            assert all(r.score_confidence is None for r in anchors + legacy)
             assert all(r.active_benchmark_source_record_id is None for r in all_rows)
 
             snap_after_clean = _snapshot_canonical_models(db)
@@ -287,9 +300,15 @@ class TestIsolatedSeederBehaviorParity:
             assert _snapshot_non_canonical_counts_and_prices(db) == pre_non_canonical
 
             all_models = db.query(models.CPUModel).all() + db.query(models.GPUModel).all()
-            assert sum(1 for r in all_models if r.score_status == "ENGINE_ANCHOR_UNDOCUMENTED") == 2
-            assert sum(1 for r in all_models if r.score_status == "LEGACY_UNVERIFIED") == 50
-            assert all(r.score_confidence is None for r in all_models)
+            provisional_models = [r for r in all_models if r.score_status == "PROVISIONAL"]
+            assert sum(1 for r in all_models if r.score_status == "ENGINE_ANCHOR_UNDOCUMENTED") == 1
+            assert {r.model_id: r.score_confidence for r in provisional_models} == STAGE2A_PILOT_GPU_CONFIDENCE
+            assert sum(1 for r in all_models if r.score_status == "LEGACY_UNVERIFIED") == 45
+            assert all(
+                r.score_confidence is None
+                for r in all_models
+                if r.score_status != "PROVISIONAL"
+            )
             assert all(r.active_benchmark_source_record_id is None for r in all_models)
 
             # Run #2: idempotency check

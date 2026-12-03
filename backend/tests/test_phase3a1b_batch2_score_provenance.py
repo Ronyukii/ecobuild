@@ -1,11 +1,12 @@
 """
 backend/tests/test_phase3a1b_batch2_score_provenance.py
 
-Phase 3A-1b Batch B2 Regression Suite — Score Provenance Foundation:
-1. Registry schema, completeness (29 CPU + 23 GPU = 52), initial classification
-   (2 ENGINE_ANCHOR_UNDOCUMENTED + 50 LEGACY_UNVERIFIED, NULL confidence), and
-   strict rejection of orphans, duplicates, score mismatches, invalid statuses,
-   cross-model source pointers, and unsubstantiated verified claims.
+Phase 3A-1b Regression Suite — Score Provenance Foundation & Stage 2A Pilot Ingestion:
+1. Registry schema, completeness (29 CPU + 23 GPU = 52), Stage 2A classification
+   (1 CPU ENGINE_ANCHOR_UNDOCUMENTED + 6 PROVISIONAL pilot GPUs across 36 traceable
+   observations + 45 LEGACY_UNVERIFIED, NULL active_source_record_id), and strict
+   rejection of orphans, duplicates, score mismatches, invalid statuses, cross-model
+   source pointers, and unsubstantiated verified claims.
 2. SQLite & PostgreSQL non-destructive idempotent migrations adding the 6 nullable
    provenance metadata columns without defaults while preserving base_score NOT NULL.
 3. Canonical seeding validation, atomic rejection without partial updates, and
@@ -14,6 +15,7 @@ Phase 3A-1b Batch B2 Regression Suite — Score Provenance Foundation:
    product `score_source` & prediction engine behavior.
 """
 
+from collections import Counter
 import copy
 import json
 import os
@@ -108,6 +110,46 @@ def _make_seeded_temp_db(tmp_path: Path, fixture_dir: Path = DATA_DIR, clean: bo
     return eng, Session, db
 
 
+STAGE2A_PILOT_GPU_EXPECTED = {
+    "nv_rtx_4070": ("PROVISIONAL", "MEDIUM"),
+    "nv_rtx_4060": ("PROVISIONAL", "MEDIUM"),
+    "nv_rtx_4080_super": ("PROVISIONAL", "HIGH"),
+    "nv_rtx_5080": ("PROVISIONAL", "HIGH"),
+    "amd_rx_7800_xt": ("PROVISIONAL", "HIGH"),
+    "intel_arc_b580": ("PROVISIONAL", "MEDIUM"),
+}
+
+STAGE2A_PILOT_OBS_COUNTS = {
+    "nv_rtx_4070": 8,
+    "nv_rtx_4060": 8,
+    "nv_rtx_4080_super": 6,
+    "nv_rtx_5080": 4,
+    "amd_rx_7800_xt": 6,
+    "intel_arc_b580": 4,
+}
+
+STAGE2A_EXPECTED_OBS_KEYS = frozenset(
+    {
+        "source_record_id",
+        "observed_value",
+        "score_metric",
+        "score_unit",
+        "benchmark_tool",
+        "benchmark_version",
+        "source_title",
+        "source_publisher",
+        "source_url",
+        "observation_date",
+        "retrieval_date",
+        "evidence_type",
+        "confidence",
+        "test_configuration",
+        "notes",
+        "limitations",
+    }
+)
+
+
 class TestProductionProvenanceRegistry:
     def test_registry_covers_exact_52_canonical_models(self):
         cpu_models = _load_fixture_json("cpu_models.json")
@@ -145,31 +187,142 @@ class TestProductionProvenanceRegistry:
         registry = load_score_provenance_file(DATA_DIR / PROVENANCE_FILENAME)
 
         anchors = [r for r in registry["records"] if r["score_status"] == "ENGINE_ANCHOR_UNDOCUMENTED"]
+        provisional = [r for r in registry["records"] if r["score_status"] == "PROVISIONAL"]
         legacy = [r for r in registry["records"] if r["score_status"] == "LEGACY_UNVERIFIED"]
-        other = [
-            r
-            for r in registry["records"]
-            if r["score_status"] not in {"ENGINE_ANCHOR_UNDOCUMENTED", "LEGACY_UNVERIFIED"}
-        ]
+        verified = [r for r in registry["records"] if r["score_status"] == "VERIFIED_BASELINE"]
 
-        assert len(anchors) == 2
-        assert len(legacy) == 50
-        assert other == []
+        assert len(anchors) == 1
+        assert len(provisional) == 6
+        assert len(legacy) == 45
+        assert verified == []
 
         anchor_map = {(r["hardware_category"], r["canonical_model_id"]): r for r in anchors}
-        assert set(anchor_map.keys()) == set(KNOWN_ENGINE_ANCHORS.keys())
-        assert anchor_map[("GPU", "nv_rtx_4070")]["current_base_score"] == REFERENCE_GPU_SCORE == 18000
+        assert set(anchor_map.keys()) == {("CPU", "amd_ryzen_7_7800x3d")}
         assert anchor_map[("CPU", "amd_ryzen_7_7800x3d")]["current_base_score"] == REFERENCE_CPU_SCORE == 42000
-        assert anchor_map[("GPU", "nv_rtx_4070")]["is_engine_anchor"] is True
         assert anchor_map[("CPU", "amd_ryzen_7_7800x3d")]["is_engine_anchor"] is True
-        assert "Time Spy" in anchor_map[("GPU", "nv_rtx_4070")]["notes"]
-        assert "not constitute verified" in anchor_map[("GPU", "nv_rtx_4070")]["limitations"]
+        assert anchor_map[("CPU", "amd_ryzen_7_7800x3d")]["observations"] == []
+        assert anchor_map[("CPU", "amd_ryzen_7_7800x3d")]["evidence_confidence"] is None
 
-        for rec in registry["records"]:
+        prov_map = {r["canonical_model_id"]: r for r in provisional}
+        assert set(prov_map.keys()) == set(STAGE2A_PILOT_GPU_EXPECTED.keys())
+        for cid, (exp_status, exp_conf) in STAGE2A_PILOT_GPU_EXPECTED.items():
+            rec = prov_map[cid]
+            assert rec["hardware_category"] == "GPU"
+            assert rec["score_status"] == exp_status
+            assert rec["evidence_confidence"] == exp_conf
+            assert rec["evidence_conflict_status"] == "CONSISTENT"
+            assert rec["active_source_record_id"] is None
+
+        for rec in legacy:
             assert rec["evidence_confidence"] is None
             assert rec["active_source_record_id"] is None
             assert rec["observations"] == []
             assert rec["evidence_conflict_status"] == "NONE_NO_EVIDENCE"
+
+    def test_stage2a_pilot_gpu_provenance_coverage_and_decisions(self):
+        registry = load_score_provenance_file(DATA_DIR / PROVENANCE_FILENAME)
+        gpu_fixture_scores = {m["model_id"]: m["base_score"] for m in _load_fixture_json("gpu_models.json")}
+        rec_map = {(r["hardware_category"], r["canonical_model_id"]): r for r in registry["records"]}
+
+        # D7: All 29 CPUs remain completely undocumented (1 anchor + 28 legacy, zero observations)
+        cpu_recs = [r for r in registry["records"] if r["hardware_category"] == "CPU"]
+        assert len(cpu_recs) == 29
+        assert all(r["observations"] == [] and r["evidence_confidence"] is None for r in cpu_recs)
+
+        # D2: nv_rtx_4070 transitions to PROVISIONAL while preserving anchor=True, ref, 18000, and null active pointer
+        rtx4070 = rec_map[("GPU", "nv_rtx_4070")]
+        assert rtx4070["score_status"] == "PROVISIONAL"
+        assert rtx4070["is_engine_anchor"] is True
+        assert rtx4070["engine_anchor_ref"] == "real_engine.REFERENCE_GPU_SCORE"
+        assert rtx4070["current_base_score"] == REFERENCE_GPU_SCORE == 18000
+        assert rtx4070["active_source_record_id"] is None
+        assert "must not be presented as validating" in rtx4070["notes"]
+        assert "pending Stage 2B reconciliation" in rtx4070["limitations"]
+
+        # Stage 2C (S2B-D4): nv_rtx_5080 reconciled to 32223 (HIGH, PROVISIONAL); intel_arc_b580 remains at 13600 pending ELIGIBLE evidence
+        rtx5080 = rec_map[("GPU", "nv_rtx_5080")]
+        assert rtx5080["current_base_score"] == 32223
+        assert rtx5080["score_status"] == "PROVISIONAL"
+        assert rtx5080["evidence_confidence"] == "HIGH"
+        assert rtx5080["active_source_record_id"] is None
+        assert rtx5080["evidence_conflict_status"] == "CONSISTENT"
+        assert "32222.5" in rtx5080["conflict_notes"]
+        assert "-10.49%" in rtx5080["conflict_notes"]
+        assert "36000" in rtx5080["conflict_notes"]
+        assert "36000" in rtx5080["limitations"]
+
+        b580 = rec_map[("GPU", "intel_arc_b580")]
+        assert b580["current_base_score"] == 13600
+        assert b580["evidence_conflict_status"] == "CONSISTENT"
+        assert "+8.48%" in b580["conflict_notes"]
+        assert "14753.0" in b580["conflict_notes"]
+        assert "13600" in b580["limitations"]
+
+        # D3 & D5: 36 unique observations (8, 8, 6, 4, 6, 4), 11 ELIGIBLE / 16 CONDITIONAL / 9 OBSERVATION_ONLY
+        all_obs = {}
+        qual_counts = Counter()
+        rejected_fragments = (
+            "benchmarks.ul.com",
+            "3dmark.com",
+            "techpowerup.com",
+            "notebookcheck.org",
+            "fpshq",
+            "userbenchmark",
+            "passmark",
+            "pcgameshardware",
+            "tomshardware",
+            "guru3d",
+            "open_gpu_benchmarks",
+        )
+        for cid, expected_count in STAGE2A_PILOT_OBS_COUNTS.items():
+            rec = rec_map[("GPU", cid)]
+            assert rec["current_base_score"] == gpu_fixture_scores[cid]
+            assert len(rec["observations"]) == expected_count
+            for obs in rec["observations"]:
+                assert set(obs.keys()) == STAGE2A_EXPECTED_OBS_KEYS
+                sid = obs["source_record_id"]
+                assert sid not in all_obs
+                all_obs[sid] = obs
+                qual = obs["test_configuration"]["research_qualification"]
+                assert qual in {"ELIGIBLE_CANDIDATE", "CONDITIONALLY_ELIGIBLE", "OBSERVATION_ONLY"}
+                assert obs["notes"].startswith(f"[{qual}] ")
+                qual_counts[qual] += 1
+                url_lower = (obs["source_url"] or "").lower()
+                assert not any(frag in url_lower for frag in rejected_fragments)
+
+        assert len(all_obs) == 36
+        assert dict(qual_counts) == {
+            "ELIGIBLE_CANDIDATE": 11,
+            "CONDITIONALLY_ELIGIBLE": 16,
+            "OBSERVATION_ONLY": 9,
+        }
+
+        # D3 LanOC primary launch runs promoted vs 2025 comparison reruns demoted
+        d3_expected = {
+            "ts_obs15_nv_rtx_4070_lanoc_fe_2023_04": "ELIGIBLE_CANDIDATE",
+            "ts_obs10_nv_rtx_4070_lanoc_fe_2025_01": "OBSERVATION_ONLY",
+            "ts_obs25_nv_rtx_4080_super_lanoc_fe_2024_01": "ELIGIBLE_CANDIDATE",
+            "ts_obs08_nv_rtx_4080_super_lanoc_fe_2025_01": "OBSERVATION_ONLY",
+            "ts_obs26_amd_rx_7800_xt_lanoc_ref_2023_09": "ELIGIBLE_CANDIDATE",
+            "ts_obs09_amd_rx_7800_xt_lanoc_ref_2025_01": "OBSERVATION_ONLY",
+        }
+        for sid, exp_qual in d3_expected.items():
+            assert all_obs[sid]["test_configuration"]["research_qualification"] == exp_qual
+            assert all_obs[sid]["notes"].startswith(f"[{exp_qual}] ")
+
+        # No fabricated 3DMark versions; ambiguous/unknown source limitations explicitly preserved
+        bv_non_null = [(sid, o["benchmark_version"]) for sid, o in all_obs.items() if o["benchmark_version"] is not None]
+        assert bv_non_null == [
+            (
+                "ts_obs12_intel_arc_b580_funkykit_asrock_oc_2024_12",
+                "v1.2 (GUI v2.30.8330 64; SystemInfo v5.76.1304)",
+            )
+        ]
+        assert all_obs["ts_obs21_nv_rtx_4060_kitguru_msi_ventus_2023_06"]["test_configuration"]["gpuz_default_clock_mhz"] == 2490
+        assert all_obs["ts_obs22_intel_arc_b580_notebookcheck_le_2025_01"]["test_configuration"]["os"] == "NOT DISCLOSED"
+        assert all_obs["ts_obs01_nv_rtx_4070_computerbase_2024_07"]["test_configuration"]["hvci_status"] == "Enabled"
+        assert "15601" in all_obs["ts_obs12_intel_arc_b580_funkykit_asrock_oc_2024_12"]["limitations"]
+        assert "factory_oc" in all_obs["ts_obs33_nv_rtx_4070_notebookcheck_kfa2_oc_2023_05"]["test_configuration"]["clock_state"]
 
 
 class TestProvenanceValidationRules:
@@ -227,19 +380,19 @@ class TestProvenanceValidationRules:
             validate_score_provenance(registry, cpu_models, gpu_models)
 
         registry, cpu_models, gpu_models = self._validated_inputs()
-        _find_record(registry, "nv_rtx_4060")["evidence_confidence"] = "LOW"
+        _find_record(registry, "nv_rtx_3060_12gb")["evidence_confidence"] = "LOW"
         with pytest.raises(ScoreProvenanceValidationError, match="evidence_confidence must be null"):
             validate_score_provenance(registry, cpu_models, gpu_models)
 
         registry, cpu_models, gpu_models = self._validated_inputs()
-        _find_record(registry, "nv_rtx_4060")["evidence_confidence"] = "CERTAIN"
+        _find_record(registry, "nv_rtx_3060_12gb")["evidence_confidence"] = "CERTAIN"
         with pytest.raises(ScoreProvenanceValidationError, match="evidence_confidence invalid"):
             validate_score_provenance(registry, cpu_models, gpu_models)
 
     def test_rejects_fabricated_observations_on_legacy_or_anchor_status(self):
         registry, cpu_models, gpu_models = self._validated_inputs()
-        rec = _find_record(registry, "nv_rtx_4060")
-        rec["observations"] = [_sample_observation("obs_leg_01", 10500)]
+        rec = _find_record(registry, "nv_rtx_3060_12gb")
+        rec["observations"] = [_sample_observation("obs_leg_01", 8700)]
         rec["evidence_confidence"] = "HIGH"
         rec["evidence_conflict_status"] = "SINGLE_SOURCE"
         rec["active_source_record_id"] = "obs_leg_01"
@@ -303,7 +456,7 @@ class TestProvenanceValidationRules:
     def test_rejects_verified_baseline_missing_required_evidence(self):
         # Missing observations
         registry, cpu_models, gpu_models = self._validated_inputs()
-        rec = _find_record(registry, "nv_rtx_4060")
+        rec = _find_record(registry, "nv_rtx_3060_12gb")
         rec["score_status"] = "VERIFIED_BASELINE"
         with pytest.raises(ScoreProvenanceValidationError, match="VERIFIED_BASELINE"):
             validate_score_provenance(registry, cpu_models, gpu_models)
@@ -1016,12 +1169,13 @@ class TestProvenanceSeedingBehaviour:
 
             for row in gpus:
                 assert row.base_score == gpu_expected[row.model_id]
-                assert row.score_confidence is None
                 assert row.active_benchmark_source_record_id is None
-                if row.model_id == "nv_rtx_4070":
-                    assert row.score_status == "ENGINE_ANCHOR_UNDOCUMENTED"
-                else:
-                    assert row.score_status == "LEGACY_UNVERIFIED"
+                exp_status, exp_conf = STAGE2A_PILOT_GPU_EXPECTED.get(
+                    row.model_id,
+                    ("LEGACY_UNVERIFIED", None),
+                )
+                assert row.score_status == exp_status
+                assert row.score_confidence == exp_conf
         finally:
             db.close()
             eng.dispose()
@@ -1047,7 +1201,8 @@ class TestProvenanceSeedingBehaviour:
             assert db.query(models.GPUModel).count() == 23
             rtx4060 = db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4060").first()
             assert rtx4060.base_score == 10500
-            assert rtx4060.score_status == "LEGACY_UNVERIFIED"
+            assert rtx4060.score_status == "PROVISIONAL"
+            assert rtx4060.score_confidence == "MEDIUM"
         finally:
             db.close()
             eng.dispose()
@@ -1069,22 +1224,24 @@ class TestProvenanceSeedingBehaviour:
             assert rtx4070.active_benchmark_source_record_id is None
             assert rtx4070.base_score == 18000
 
-            # Now seed WITH valid provenance registry, then re-seed WITHOUT registry (clean=False)
+            # Now seed WITH valid provenance registry, mutate a legacy row, then re-seed WITHOUT registry (clean=False)
             app_main._seed_database_from_dir(db, DATA_DIR, clean=False)
-            rtx4060 = db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4060").first()
-            rtx4060.score_status = "PROVISIONAL"
-            rtx4060.score_confidence = "LOW"
-            rtx4060.active_benchmark_source_record_id = "obs_test_preserve_01"
+            rtx3060 = db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_3060_12gb").first()
+            assert rtx3060.score_status == "LEGACY_UNVERIFIED"
+            rtx3060.score_status = "PROVISIONAL"
+            rtx3060.score_confidence = "LOW"
+            rtx3060.active_benchmark_source_record_id = "obs_test_preserve_01"
             db.commit()
 
             app_main._seed_database_from_dir(db, no_prov_dir, clean=False)
-            db.refresh(rtx4060)
+            db.refresh(rtx3060)
             db.refresh(rtx4070)
-            assert rtx4060.score_status == "PROVISIONAL"
-            assert rtx4060.score_confidence == "LOW"
-            assert rtx4060.active_benchmark_source_record_id == "obs_test_preserve_01"
-            assert rtx4060.base_score == 10500
-            assert rtx4070.score_status == "ENGINE_ANCHOR_UNDOCUMENTED"
+            assert rtx3060.score_status == "PROVISIONAL"
+            assert rtx3060.score_confidence == "LOW"
+            assert rtx3060.active_benchmark_source_record_id == "obs_test_preserve_01"
+            assert rtx3060.base_score == 8700
+            assert rtx4070.score_status == "PROVISIONAL"
+            assert rtx4070.score_confidence == "MEDIUM"
             assert rtx4070.base_score == 18000
         finally:
             db.close()
@@ -1127,9 +1284,12 @@ class TestProvenanceSeedingBehaviour:
 
             for row in db.query(models.GPUModel).all():
                 assert (row.name, row.architecture, row.vram_gb, row.base_score) == before_gpu[row.model_id]
-                expected_status = "ENGINE_ANCHOR_UNDOCUMENTED" if row.model_id == "nv_rtx_4070" else "LEGACY_UNVERIFIED"
-                assert row.score_status == expected_status
-                assert row.score_confidence is None
+                exp_status, exp_conf = STAGE2A_PILOT_GPU_EXPECTED.get(
+                    row.model_id,
+                    ("LEGACY_UNVERIFIED", None),
+                )
+                assert row.score_status == exp_status
+                assert row.score_confidence == exp_conf
                 assert row.active_benchmark_source_record_id is None
         finally:
             db.close()
@@ -1156,7 +1316,8 @@ class TestProvenanceSeedingBehaviour:
             gpu_anchor = db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4070").first()
             assert cpu_anchor.score_status == "ENGINE_ANCHOR_UNDOCUMENTED"
             assert cpu_anchor.base_score == 42000
-            assert gpu_anchor.score_status == "ENGINE_ANCHOR_UNDOCUMENTED"
+            assert gpu_anchor.score_status == "PROVISIONAL"
+            assert gpu_anchor.score_confidence == "MEDIUM"
             assert gpu_anchor.base_score == 18000
 
             # Reset metadata back to NULL, then test Case 2: gpu_models.json + registry (GPU fixture only)
@@ -1179,8 +1340,9 @@ class TestProvenanceSeedingBehaviour:
             db.expire_all()
             assert db.query(models.CPUModel).filter(models.CPUModel.model_id == "amd_ryzen_7_7800x3d").first().score_status == "ENGINE_ANCHOR_UNDOCUMENTED"
             assert db.query(models.CPUModel).filter(models.CPUModel.model_id == "intel_i5_12400f").first().score_status == "LEGACY_UNVERIFIED"
-            assert db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4070").first().score_status == "ENGINE_ANCHOR_UNDOCUMENTED"
-            assert db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4060").first().score_status == "LEGACY_UNVERIFIED"
+            assert db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4070").first().score_status == "PROVISIONAL"
+            assert db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4060").first().score_status == "PROVISIONAL"
+            assert db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_3060_12gb").first().score_status == "LEGACY_UNVERIFIED"
         finally:
             db.close()
             eng.dispose()
@@ -1203,7 +1365,7 @@ class TestProvenanceSeedingBehaviour:
             with pytest.raises(HTTPException) as exc_bad:
                 app_main._seed_database_from_dir(db, bad_prov_only, clean=False)
             assert exc_bad.value.status_code == 422
-            assert db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4060").first().score_status == "LEGACY_UNVERIFIED"
+            assert db.query(models.GPUModel).filter(models.GPUModel.model_id == "nv_rtx_4060").first().score_status == "PROVISIONAL"
 
             # 2. Registry present, but a canonical GPU record is missing from DB -> clear 422 error
             db.query(models.GPU).filter(models.GPU.model_id == "nv_rtx_4060").delete()
@@ -1248,13 +1410,20 @@ class TestScoreProvenanceAPICompatibilityAndInvariance:
             anchor_gpu = app_main.get_gpu_model_by_id("nv_rtx_4070", db=db)
             assert isinstance(anchor_gpu, schemas.GPUModelResponse)
             assert anchor_gpu.base_score == 18000
-            assert anchor_gpu.score_status == "ENGINE_ANCHOR_UNDOCUMENTED"
-            assert anchor_gpu.score_confidence is None
+            assert anchor_gpu.score_status == "PROVISIONAL"
+            assert anchor_gpu.score_confidence == "MEDIUM"
             assert anchor_gpu.active_benchmark_source_record_id is None
 
-            legacy_gpu = app_main.get_gpu_model_by_id("nv_rtx_4060", db=db)
-            assert legacy_gpu.base_score == 10500
+            prov_gpu = app_main.get_gpu_model_by_id("nv_rtx_4060", db=db)
+            assert prov_gpu.base_score == 10500
+            assert prov_gpu.score_status == "PROVISIONAL"
+            assert prov_gpu.score_confidence == "MEDIUM"
+            assert prov_gpu.active_benchmark_source_record_id is None
+
+            legacy_gpu = app_main.get_gpu_model_by_id("nv_rtx_3060_12gb", db=db)
+            assert legacy_gpu.base_score == 8700
             assert legacy_gpu.score_status == "LEGACY_UNVERIFIED"
+            assert legacy_gpu.score_confidence is None
 
             # Product endpoints keep existing `score_source` resolution contract and exclude new provenance fields
             cpus_resp = app_main.get_cpus(db=db)
