@@ -43,13 +43,67 @@ from app.score_provenance import PROVENANCE_FILENAME, load_score_provenance_file
 
 DATA_DIR = BACKEND_DIR / "data"
 
-STAGE2A_PILOT_GPU_CONFIDENCE = {
+STAGE3A_GPU_CONFIDENCE = {
     "nv_rtx_4070": "MEDIUM",
     "nv_rtx_4060": "MEDIUM",
     "nv_rtx_4080_super": "HIGH",
     "nv_rtx_5080": "HIGH",
     "amd_rx_7800_xt": "HIGH",
     "intel_arc_b580": "MEDIUM",
+    "nv_rtx_5090": "HIGH",
+    "nv_rtx_5070_ti": "HIGH",
+    "nv_rtx_5070": "HIGH",
+    "nv_rtx_4090": "HIGH",
+    "nv_rtx_4070_ti_super": "HIGH",
+    "nv_rtx_4070_super": "HIGH",
+    "nv_rtx_3060_ti": "HIGH",
+    "nv_rtx_3060_12gb": "MEDIUM",
+    "intel_arc_b570": "MEDIUM",
+    "intel_arc_a750": "HIGH",
+    "amd_rx_7900_xtx": "MEDIUM",
+    "amd_rx_7900_gre": "HIGH",
+    "amd_rx_7700_xt": "HIGH",
+    "amd_rx_7600_xt": "MEDIUM",
+    "amd_rx_7600": "HIGH",
+    "amd_rx_6700_xt": "MEDIUM",
+    "amd_rx_6600": "HIGH",
+}
+
+STAGE3B_CPU_CONFIDENCE = {
+    "intel_i3_12100f": "HIGH",
+    "intel_i3_13100f": "MEDIUM",
+    "intel_i3_14100f": "MEDIUM",
+    "intel_i5_12400f": "HIGH",
+    "intel_i5_12600kf": "HIGH",
+    "intel_i5_13400f": "HIGH",
+    "intel_i5_13500": "MEDIUM",
+    "intel_i5_13600kf": "HIGH",
+    "intel_i5_14400f": "HIGH",
+    "intel_i5_14600kf": "HIGH",
+    "intel_i7_12700kf": "HIGH",
+    "intel_i7_13700kf": "HIGH",
+    "intel_i7_14700kf": "HIGH",
+    "intel_i9_13900k": "HIGH",
+    "intel_i9_14900k": "HIGH",
+    "amd_ryzen_5_5500": "HIGH",
+    "amd_ryzen_5_5600": "HIGH",
+    "amd_ryzen_5_5600x": "HIGH",
+    "amd_ryzen_7_5700x": "HIGH",
+    "amd_ryzen_7_5700x3d": "MEDIUM",
+    "amd_ryzen_7_5800x3d": "HIGH",
+    "amd_ryzen_5_7500f": "HIGH",
+    "amd_ryzen_5_7600": "HIGH",
+    "amd_ryzen_5_7600x": "HIGH",
+    "amd_ryzen_7_7700": "HIGH",
+    "amd_ryzen_7_7700x": "HIGH",
+    "amd_ryzen_7_7800x3d": "HIGH",
+    "amd_ryzen_9_7900x3d": "HIGH",
+    "amd_ryzen_9_7950x3d": "HIGH",
+}
+
+STAGE3B_ALL_MODEL_CONFIDENCE = {
+    **STAGE3A_GPU_CONFIDENCE,
+    **STAGE3B_CPU_CONFIDENCE,
 }
 
 
@@ -230,14 +284,15 @@ class TestIsolatedSeederBehaviorParity:
             anchors = [r for r in all_rows if r.score_status == "ENGINE_ANCHOR_UNDOCUMENTED"]
             provisional = [r for r in all_rows if r.score_status == "PROVISIONAL"]
             legacy = [r for r in all_rows if r.score_status == "LEGACY_UNVERIFIED"]
-            assert {(r.model_id, r.base_score) for r in anchors} == {
-                ("amd_ryzen_7_7800x3d", 42000),
-            }
-            assert {r.model_id: r.score_confidence for r in provisional} == STAGE2A_PILOT_GPU_CONFIDENCE
+            assert anchors == []
+            assert {r.model_id: r.score_confidence for r in provisional} == STAGE3B_ALL_MODEL_CONFIDENCE
             rtx_4070 = next(r for r in gpus if r.model_id == "nv_rtx_4070")
             assert rtx_4070.score_status == "PROVISIONAL"
             assert rtx_4070.base_score == 18000
-            assert len(legacy) == 45
+            r7_7800x3d = next(r for r in cpus if r.model_id == "amd_ryzen_7_7800x3d")
+            assert r7_7800x3d.score_status == "PROVISIONAL"
+            assert r7_7800x3d.base_score == 42000
+            assert len(legacy) == 0
             assert all(r.score_confidence is None for r in anchors + legacy)
             assert all(r.active_benchmark_source_record_id is None for r in all_rows)
 
@@ -301,9 +356,9 @@ class TestIsolatedSeederBehaviorParity:
 
             all_models = db.query(models.CPUModel).all() + db.query(models.GPUModel).all()
             provisional_models = [r for r in all_models if r.score_status == "PROVISIONAL"]
-            assert sum(1 for r in all_models if r.score_status == "ENGINE_ANCHOR_UNDOCUMENTED") == 1
-            assert {r.model_id: r.score_confidence for r in provisional_models} == STAGE2A_PILOT_GPU_CONFIDENCE
-            assert sum(1 for r in all_models if r.score_status == "LEGACY_UNVERIFIED") == 45
+            assert sum(1 for r in all_models if r.score_status == "ENGINE_ANCHOR_UNDOCUMENTED") == 0
+            assert {r.model_id: r.score_confidence for r in provisional_models} == STAGE3B_ALL_MODEL_CONFIDENCE
+            assert sum(1 for r in all_models if r.score_status == "LEGACY_UNVERIFIED") == 0
             assert all(
                 r.score_confidence is None
                 for r in all_models
