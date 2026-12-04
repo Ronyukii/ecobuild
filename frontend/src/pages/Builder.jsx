@@ -1,7 +1,6 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { GAMES, RESOLUTIONS } from "../constants";
-import EmbeddedValidationSection from "../components/EmbeddedValidationSection";
 import {
   extractApiErrorMessage,
   formatPricingPresentation,
@@ -709,8 +708,28 @@ export default function Builder({
         </section>
       </div>
 
-      {/* 2. Full-Width Chapter 4 Empirical Evidence Section (Directly Beneath) */}
-      <EmbeddedValidationSection backendUrl={backendUrl} />
+      {/* 2. Verification Dashboard Callout Card */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <span className="inline-block px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+            Live Backend Verification
+          </span>
+          <h3 className="text-base font-black text-slate-900">
+            Benchmark Provenance, Holdout Validation &amp; Engine Telemetry
+          </h3>
+          <p className="text-xs text-slate-600 max-w-3xl">
+            Inspect 52/52 canonical CPU/GPU benchmark sources, 12-case out-of-sample holdout
+            validation, and 19-case in-sample calibration metrics on the dedicated Verification
+            dashboard.
+          </p>
+        </div>
+        <Link
+          to="/validation"
+          className="shrink-0 px-4 py-2.5 text-xs font-bold rounded-xl bg-slate-900 text-white hover:bg-slate-800 transition shadow-sm text-center whitespace-nowrap"
+        >
+          Open Verification Dashboard →
+        </Link>
+      </section>
 
       {/* Component Drawer (Modal) */}
       {activeDrawer && (
@@ -744,6 +763,22 @@ export default function Builder({
                   activeDrawer === "psu" ||
                   (item.form_factor && !item.socket && item.airflow_coef === undefined);
                 const drawerPricing = formatPricingPresentation(item);
+                const metaParts = [];
+                if (item.socket) metaParts.push(`Socket: ${item.socket}`);
+                if (item.tdp_watts) metaParts.push(`TDP: ${item.tdp_watts}W`);
+                if (item.canonical_base_score) {
+                  metaParts.push(`Model Index: ${item.canonical_base_score}`);
+                } else if (item.base_score) {
+                  metaParts.push(`Product Index: ${item.base_score}`);
+                }
+                if (isPsuRow) {
+                  metaParts.push(
+                    `Form: ${item.form_factor || "Unknown"} (${formatPsuDimensions(item)})`
+                  );
+                }
+                if (item.wattage) {
+                  metaParts.push(`${item.wattage}W ${item.efficiency || ""}`.trim());
+                }
 
                 return (
                   <div
@@ -758,21 +793,11 @@ export default function Builder({
                   >
                     <div>
                       <h4 className="font-bold text-slate-900 text-xs">{item.name}</h4>
-                      <p className="text-[10px] text-slate-400 font-medium">
-                        {item.socket ? `Socket: ${item.socket} | ` : ""}
-                        {item.tdp_watts ? `TDP: ${item.tdp_watts}W | ` : ""}
-                        {item.canonical_base_score
-                          ? `Model Index: ${item.canonical_base_score} | `
-                          : item.base_score
-                            ? `Product Index: ${item.base_score} | `
-                            : ""}
-                        {isPsuRow
-                          ? `Form: ${item.form_factor || "Unknown"} (${formatPsuDimensions(
-                              item
-                            )}) | `
-                          : ""}
-                        {item.wattage ? `${item.wattage}W ${item.efficiency || ""}` : ""}
-                      </p>
+                      {metaParts.length > 0 && (
+                        <p className="text-[10px] text-slate-400 font-medium">
+                          {metaParts.join(" | ")}
+                        </p>
+                      )}
                     </div>
                     <div className="text-right shrink-0 ml-2">
                       <span

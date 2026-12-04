@@ -22,6 +22,31 @@ export default function Diagnostics({
 
   const vm = buildDiagnosticsViewModel(result);
 
+  const isCpuHot =
+    (vm.cpuTempC !== null && vm.cpuTempC > 90) ||
+    Boolean(vm.thermalStatus && vm.thermalStatus.includes("CPU"));
+  const isGpuHot =
+    (vm.gpuTempC !== null && vm.gpuTempC > 86) ||
+    Boolean(vm.thermalStatus && vm.thermalStatus.includes("GPU"));
+
+  let thermalAlertMessage;
+  if (vm.cpuTempC === null || vm.gpuTempC === null) {
+    thermalAlertMessage =
+      "Analytical temperature estimates are unavailable because simulation thermal telemetry is missing.";
+  } else if (vm.isThermalWarning) {
+    if (isCpuHot && isGpuHot) {
+      thermalAlertMessage = `Thermal Alert (${vm.thermalStatus}): Analytical estimate indicates elevated CPU (${Math.round(vm.cpuTempC)}°C under ${coolerName}) and GPU (${Math.round(vm.gpuTempC)}°C for ${gpuName}) temperatures inside ${caseName} at ${ambientTemp}°C ambient.`;
+    } else if (isCpuHot) {
+      thermalAlertMessage = `Thermal Alert (${vm.thermalStatus}): Analytical estimate indicates elevated CPU temperature (${Math.round(vm.cpuTempC)}°C) under ${coolerName} inside ${caseName} at ${ambientTemp}°C ambient.`;
+    } else if (isGpuHot) {
+      thermalAlertMessage = `Thermal Alert (${vm.thermalStatus}): Analytical estimate indicates elevated GPU temperature (${Math.round(vm.gpuTempC)}°C) for ${gpuName} inside ${caseName} at ${ambientTemp}°C ambient — review case airflow and GPU power load.`;
+    } else {
+      thermalAlertMessage = `Thermal Alert (${vm.thermalStatus}): Analytical estimate indicates elevated thermal load (CPU ${Math.round(vm.cpuTempC)}°C, GPU ${Math.round(vm.gpuTempC)}°C) inside ${caseName} at ${ambientTemp}°C ambient.`;
+    }
+  } else {
+    thermalAlertMessage = `Analytical estimate within limits: LETM convection model projects temperatures below throttle ceilings inside ${caseName} at ${ambientTemp}°C ambient (not physically measured).`;
+  }
+
   const bottleneckBadgeClass = !vm.bottleneckStatus
     ? "bg-slate-100 text-slate-600"
     : vm.bottleneckPct !== null && vm.bottleneckPct > 0
@@ -160,13 +185,7 @@ export default function Diagnostics({
               <strong>Internal Case Air (Est.):</strong>{" "}
               {vm.caseInternalTempC !== null ? `${Math.round(vm.caseInternalTempC)}°C` : "Unavailable"}
             </p>
-            <p>
-              {vm.cpuTempC === null || vm.gpuTempC === null
-                ? "Analytical temperature estimates are unavailable because simulation thermal telemetry is missing."
-                : vm.isThermalWarning
-                  ? `Thermal Alert (${vm.thermalStatus}): Analytical estimate indicates elevated CPU (${Math.round(vm.cpuTempC)}°C) or GPU (${Math.round(vm.gpuTempC)}°C) temperature under ${coolerName} in ${caseName} at ${ambientTemp}°C ambient.`
-                  : `Analytical estimate within limits: LETM convection model projects temperatures below throttle ceilings inside ${caseName} at ${ambientTemp}°C ambient (not physically measured).`}
-            </p>
+            <p>{thermalAlertMessage}</p>
           </div>
         </div>
 

@@ -38,7 +38,7 @@ export default function HoldoutValidationSection({ backendUrl = "" }) {
   useEffect(() => {
     let active = true;
     const base = String(
-      backendUrl || import.meta.env.VITE_API_URL || "http://localhost:8000"
+      backendUrl || import.meta.env.VITE_BACKEND_URL || "http://localhost:8000"
     ).replace(/\/+$/, "");
 
     fetch(`${base}/evaluation/holdout`)
@@ -233,7 +233,9 @@ export default function HoldoutValidationSection({ backendUrl = "" }) {
           <div>
             Dataset Role:{" "}
             <strong className="text-indigo-700">
-              {metadata.datasetRole}
+              {metadata.datasetRole === "independent_validation"
+                ? "Independent Out-of-Sample Holdout"
+                : metadata.datasetRole}
             </strong>
           </div>
           <div>

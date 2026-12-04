@@ -26,9 +26,10 @@ export default function Validation({
             Live Backend Verification Dashboard
           </h1>
           <p className="text-xs text-slate-600 max-w-3xl">
-            Interactive proof of EcoBuild&apos;s live FastAPI engine: canonical benchmark provenance,
-            database synchronization state, Malaysian pricing provenance, decoupled heuristic math,
-            and live in-sample calibration metrics.
+            Interactive proof of EcoBuild&apos;s live FastAPI engine: canonical benchmark provenance
+            (52/52 CPUs &amp; GPUs), database synchronization state, Malaysian pricing provenance,
+            out-of-sample holdout validation, decoupled heuristic math, and live in-sample
+            calibration metrics.
           </p>
         </div>
 

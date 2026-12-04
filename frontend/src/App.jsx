@@ -275,7 +275,7 @@ function App() {
         <AnnouncementBar apiStatus={apiStatus} />
         <Navigation result={simState.result} apiStatus={apiStatus} />
 
-        <div className="flex-grow">
+        <div className="flex-grow pb-20">
           <Routes>
             <Route path="/" element={<Home />} />
             <Route

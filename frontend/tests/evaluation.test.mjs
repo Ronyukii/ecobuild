@@ -12,6 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
 import { createServer } from "vite";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -261,7 +262,13 @@ test("evaluation frontend components render live API metrics, provenance split, 
   assert.match(emptyHtml, /PENDING — 0 independent holdout cases/);
 
   // 4. Consolidated Validation page mounts cleanly without crashing
-  const validationHtml = renderToStaticMarkup(React.createElement(ValidationPage, { backendUrl: "http://localhost:8000" }));
+  const validationHtml = renderToStaticMarkup(
+    React.createElement(
+      MemoryRouter,
+      null,
+      React.createElement(ValidationPage, { backendUrl: "http://localhost:8000" })
+    )
+  );
   assert.match(validationHtml, /Loading live evaluation metrics/);
 
   // 5. fetchEvaluationMetrics contract tests (success & HTTP error)

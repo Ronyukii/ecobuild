@@ -26,7 +26,7 @@ export default function ProvenanceExplorerSection({
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [filterMode, setFilterMode] = useState("PILOT");
+  const [filterMode, setFilterMode] = useState("GPU");
   const [searchQuery, setSearchQuery] = useState("");
   const [expandedKey, setExpandedKey] = useState("GPU:nv_rtx_5080");
 
@@ -72,6 +72,7 @@ export default function ProvenanceExplorerSection({
   const pricingSummary = useMemo(() => {
     let total = 0;
     let live = 0;
+    let catalogMsrp = 0;
     let estimated = 0;
     let unavailable = 0;
     for (const catMap of Object.values(db || {})) {
@@ -79,23 +80,26 @@ export default function ProvenanceExplorerSection({
       for (const item of Object.values(catMap)) {
         total += 1;
         const p = formatPricingPresentation(item);
-        if (p.badgeText === "LIVE") live += 1;
-        else if (p.badgeText === "ESTIMATED") estimated += 1;
+        if (p.status === "LIVE") live += 1;
+        else if (p.status === "ESTIMATED") estimated += 1;
+        else if (p.priceValue !== null) catalogMsrp += 1;
         else unavailable += 1;
       }
     }
-    return { total, live, estimated, unavailable };
+    return { total, live, catalogMsrp, estimated, unavailable };
   }, [db]);
+
+  const anchorCount = useMemo(
+    () => (payload?.records || []).filter((r) => r.is_engine_anchor).length,
+    [payload]
+  );
 
   const filteredRecords = useMemo(() => {
     const recs = payload?.records || [];
     const q = searchQuery.trim().toLowerCase();
     return recs.filter((rec) => {
-      if (filterMode === "PILOT") {
-        const isPilot =
-          (rec.observations && rec.observations.length > 0) ||
-          rec.is_engine_anchor;
-        if (!isPilot) return false;
+      if (filterMode === "ANCHORS" && !rec.is_engine_anchor) {
+        return false;
       } else if (filterMode === "GPU" && rec.hardware_category !== "GPU") {
         return false;
       } else if (filterMode === "CPU" && rec.hardware_category !== "CPU") {
@@ -144,8 +148,9 @@ export default function ProvenanceExplorerSection({
           <p className="text-xs text-slate-600 max-w-3xl">
             Live inspection of FastAPI canonical model tables (<code>cpu_model</code>,{" "}
             <code>gpu_model</code>) cross-checked against the validated 3DMark Time Spy Graphics
-            provenance registry (<code>benchmark_score_provenance.v1.json</code>). Every figure is
-            fetched live from the backend.
+            (GPUs) and Cinebench R23 Multi-Core (CPUs) provenance registry (
+            <code>benchmark_score_provenance.v1.json</code>). Every figure is fetched live from the
+            backend.
           </p>
         </div>
 
@@ -222,7 +227,7 @@ export default function ProvenanceExplorerSection({
 
             <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                Primary Time Spy Evidence
+                Primary Benchmark Evidence
               </div>
               <div className="text-lg font-black text-slate-900">
                 {summary.total_observations} Traceable Runs
@@ -242,11 +247,25 @@ export default function ProvenanceExplorerSection({
                 {pricingSummary.total} Retail SKUs
               </div>
               <div className="text-[11px] text-slate-600">
-                <span className="text-emerald-700 font-semibold">{pricingSummary.live} LIVE</span>
+                <span className="text-emerald-700 font-semibold">{pricingSummary.live} Live</span>
                 {" • "}
-                <span className="text-amber-700 font-semibold">{pricingSummary.estimated} ESTIMATED</span>
-                {" • "}
-                <span>{pricingSummary.unavailable} N/A</span>
+                <span className="text-slate-700 font-semibold">
+                  {pricingSummary.catalogMsrp} Catalog MSRP
+                </span>
+                {pricingSummary.estimated > 0 && (
+                  <>
+                    {" • "}
+                    <span className="text-amber-700 font-semibold">
+                      {pricingSummary.estimated} Est.
+                    </span>
+                  </>
+                )}
+                {pricingSummary.unavailable > 0 && (
+                  <>
+                    {" • "}
+                    <span>{pricingSummary.unavailable} N/A</span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -255,10 +274,10 @@ export default function ProvenanceExplorerSection({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-1.5">
               {[
-                { id: "PILOT", label: "Documented & Anchor (7)" },
-                { id: "GPU", label: `All GPUs (${summary.gpu_count})` },
-                { id: "CPU", label: `All CPUs (${summary.cpu_count})` },
                 { id: "ALL", label: `All Models (${summary.total_models})` },
+                { id: "GPU", label: `GPUs (${summary.gpu_count})` },
+                { id: "CPU", label: `CPUs (${summary.cpu_count})` },
+                { id: "ANCHORS", label: `Engine Anchors (${anchorCount})` },
               ].map((tab) => (
                 <button
                   key={tab.id}
@@ -404,7 +423,7 @@ export default function ProvenanceExplorerSection({
                       </strong>{" "}
                       • Active Source Pointer:{" "}
                       <code className="text-[10px]">
-                        {selectedRec.active_source_record_id || "null"}
+                        {selectedRec.active_source_record_id || "Provisional (Unpinned)"}
                       </code>
                     </p>
                   </div>
@@ -467,6 +486,11 @@ export default function ProvenanceExplorerSection({
                                 >
                                   {qual}
                                 </span>
+                                {obs.benchmark_tool && (
+                                  <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-slate-100 text-slate-700 border border-slate-200">
+                                    {obs.benchmark_tool}
+                                  </span>
+                                )}
                                 <span className="font-black text-slate-900">
                                   {obs.source_publisher}
                                 </span>
@@ -493,18 +517,36 @@ export default function ProvenanceExplorerSection({
                             <div className="text-[11px] text-slate-700 font-medium">
                               {obs.source_title}
                             </div>
-                            <div className="text-[11px] text-slate-500">
-                              Variant: <span className="text-slate-700">{cfg.gpu_variant || "—"}</span>
-                              {" • "}Driver:{" "}
-                              <span className="text-slate-700">{cfg.driver_version || "—"}</span>
-                              {" • "}CPU: <span className="text-slate-700">{cfg.cpu || "—"}</span>
-                              {" • "}OS: <span className="text-slate-700">{cfg.os || "—"}</span>
-                              {" • "}HVCI:{" "}
-                              <span className="text-slate-700">{cfg.hvci_status || "—"}</span>
-                            </div>
-                            <div className="text-[11px] text-amber-800/90 italic">
-                              Limitation: {obs.limitations}
-                            </div>
+                            {selectedRec.hardware_category === "CPU" ? (
+                              <div className="text-[11px] text-slate-500">
+                                Variant:{" "}
+                                <span className="text-slate-700">{cfg.cpu_variant || "—"}</span>
+                                {" • "}Board:{" "}
+                                <span className="text-slate-700">{cfg.motherboard || "—"}</span>
+                                {" • "}RAM:{" "}
+                                <span className="text-slate-700">{cfg.ram || "—"}</span>
+                                {" • "}OS: <span className="text-slate-700">{cfg.os || "—"}</span>
+                                {" • "}Cooler:{" "}
+                                <span className="text-slate-700">{cfg.cooler || "—"}</span>
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-slate-500">
+                                Variant:{" "}
+                                <span className="text-slate-700">{cfg.gpu_variant || "—"}</span>
+                                {" • "}Driver:{" "}
+                                <span className="text-slate-700">{cfg.driver_version || "—"}</span>
+                                {" • "}CPU:{" "}
+                                <span className="text-slate-700">{cfg.cpu || "—"}</span>
+                                {" • "}OS: <span className="text-slate-700">{cfg.os || "—"}</span>
+                                {" • "}HVCI:{" "}
+                                <span className="text-slate-700">{cfg.hvci_status || "—"}</span>
+                              </div>
+                            )}
+                            {obs.limitations && (
+                              <div className="text-[11px] text-amber-800/90 italic">
+                                Limitation: {obs.limitations}
+                              </div>
+                            )}
                           </div>
                         );
                       })}
