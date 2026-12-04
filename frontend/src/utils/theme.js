@@ -10,13 +10,6 @@ export const THEMES = [
     swatches: ["#0E1A31", "#7C9FC4", "#6F965B"],
   },
   {
-    id: "aurora",
-    label: "Aurora Dark",
-    shortLabel: "Aurora",
-    description: "Deep pine dark telemetry mode (LED matrix)",
-    swatches: ["#050807", "#487F48", "#8AAEDB"],
-  },
-  {
     id: "classic",
     label: "Classic Light",
     shortLabel: "Classic",

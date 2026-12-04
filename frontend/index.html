@@ -14,7 +14,7 @@
       try {
         var t = localStorage.getItem("ecobuild_theme");
         document.documentElement.dataset.theme =
-          t === "sage" || t === "aurora" || t === "classic" ? t : "sage";
+          t === "sage" || t === "classic" ? t : "sage";
       } catch {
         document.documentElement.dataset.theme = "sage";
       }
