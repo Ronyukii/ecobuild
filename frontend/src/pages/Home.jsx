@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 export default function Home() {
   return (
     <div className="max-w-7xl mx-auto px-4 py-16 space-y-16">
-      <section className="text-center max-w-3xl mx-auto space-y-6">
+      <section className="eb-hero-surface text-center max-w-3xl mx-auto space-y-6">
         <span className="inline-block px-3.5 py-1 text-xs font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full">
           Pre-Purchase Decision Support System
         </span>

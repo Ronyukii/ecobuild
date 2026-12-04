@@ -21,6 +21,7 @@ import {
   extractApiErrorMessage,
   resolveSimulationTransition,
 } from "./utils/uiStateHelpers";
+import { applyTheme, getInitialTheme } from "./utils/theme";
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:8000";
 
@@ -51,6 +52,11 @@ function App() {
   const [ambientTemp, setAmbientTemp] = useState(Number(urlParams.get("temp")) || 30.0);
   const [isDbLoaded, setIsDbLoaded] = useState(false);
   const [isFeedbackOpen, setIsFeedbackOpen] = useState(false);
+  const [theme, setTheme] = useState(getInitialTheme);
+
+  useEffect(() => {
+    applyTheme(theme);
+  }, [theme]);
 
   // Single startup health check + catalog fetch (no polling)
   useEffect(() => {
@@ -223,10 +229,10 @@ function App() {
   if (!isDbLoaded) {
     return (
       <Router>
-        <div className="min-h-screen bg-slate-50 flex flex-col justify-between">
+        <div className="eb-app-shell min-h-screen bg-slate-50 flex flex-col justify-between">
           <div>
             <AnnouncementBar apiStatus={apiStatus} />
-            <Navigation result={null} apiStatus={apiStatus} />
+            <Navigation result={null} apiStatus={apiStatus} theme={theme} setTheme={setTheme} />
           </div>
           <div className="flex flex-col items-center justify-center px-4 py-16 space-y-4">
             {dbError ? (
@@ -270,10 +276,15 @@ function App() {
 
   return (
     <Router>
-      <div className="bg-slate-50 text-slate-800 min-h-screen flex flex-col justify-between selection:bg-emerald-100 selection:text-emerald-900">
+      <div className="eb-app-shell bg-slate-50 text-slate-800 min-h-screen flex flex-col justify-between selection:bg-emerald-100 selection:text-emerald-900">
         {/* Top Status & Schedule Banner */}
         <AnnouncementBar apiStatus={apiStatus} />
-        <Navigation result={simState.result} apiStatus={apiStatus} />
+        <Navigation
+          result={simState.result}
+          apiStatus={apiStatus}
+          theme={theme}
+          setTheme={setTheme}
+        />
 
         <div className="flex-grow pb-20">
           <Routes>
@@ -349,7 +360,7 @@ function App() {
         {/* Floating Feedback Trigger */}
         <button
           onClick={() => setIsFeedbackOpen(true)}
-          className="fixed bottom-5 right-5 z-40 bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-semibold px-3.5 py-2 rounded-full shadow-lg backdrop-blur-md border border-slate-700/60 flex items-center gap-2 transition-all hover:scale-105"
+          className="fixed bottom-3.5 right-3.5 sm:bottom-5 sm:right-5 z-40 bg-slate-900/90 hover:bg-slate-900 text-white text-[11px] sm:text-xs font-semibold px-3 sm:px-3.5 py-2 rounded-full shadow-lg backdrop-blur-md border border-slate-700/60 flex items-center gap-1.5 sm:gap-2 transition-all hover:scale-105"
         >
           <span className="text-sm">💬</span>
           <span>Feedback / Report</span>

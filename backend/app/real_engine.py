@@ -34,36 +34,162 @@ GPU_ELASTICITY = {
     "4K": 1.00      # Strict linear compute and memory bandwidth bound
 }
 
+CORE_CALIBRATED_GAMES = ("Cyberpunk 2077", "CS2", "Valorant", "Elden Ring")
+
 # Empirical game profiles: reference FPS when paired with reference hardware at 1080p native
+# Core 4 profiles are empirically calibrated; expanded 11 profiles are anchored to primary
+# reviewer benchmarks (TechPowerUp / TechSpot RTX 4070 1080p reference scaling).
 GAME_PROFILES = {
     "Cyberpunk 2077": {
         "gpu_anchor_fps": 118.0,  # RTX 4070 @ 1080p Ultra Native (No RT/DLSS)
         "cpu_anchor_fps": 145.0,  # Max draw-call potential on flagship CPU
         "cpu_sensitivity": 0.35,  # GPU-heavy modern AAA engine
         "vram_demand_gb": {"1080p": 7.5, "1440p": 9.8, "4K": 13.5},
-        "baseline_1pct_ratio": 0.80
+        "baseline_1pct_ratio": 0.80,
+        "category": "AAA",
+        "calibration_status": "calibrated_core",
+        "preset_note": "1080p Ultra Native (No RT/DLSS)",
     },
     "CS2": {
         "gpu_anchor_fps": 380.0,
         "cpu_anchor_fps": 340.0,
         "cpu_sensitivity": 0.65,  # Balanced Source 2 engine
         "vram_demand_gb": {"1080p": 4.0, "1440p": 5.5, "4K": 7.5},
-        "baseline_1pct_ratio": 0.70
+        "baseline_1pct_ratio": 0.70,
+        "category": "Esports",
+        "calibration_status": "calibrated_core",
+        "preset_note": "1080p High Native (Source 2)",
     },
     "Valorant": {
         "gpu_anchor_fps": 750.0,  # GPUs can render massive frames; CPU is almost always the limiter
         "cpu_anchor_fps": 580.0,  # 7800X3D hits ~580 FPS average
         "cpu_sensitivity": 0.85,  # Extremely CPU-cache and IPC bound
         "vram_demand_gb": {"1080p": 2.5, "1440p": 3.5, "4K": 5.0},
-        "baseline_1pct_ratio": 0.72
+        "baseline_1pct_ratio": 0.72,
+        "category": "Esports",
+        "calibration_status": "calibrated_core",
+        "preset_note": "1080p High Competitive",
     },
     "Elden Ring": {
         "gpu_anchor_fps": 145.0,  # Uncapped 1080p Maximum preset
         "cpu_anchor_fps": 160.0,
         "cpu_sensitivity": 0.40,
         "vram_demand_gb": {"1080p": 5.5, "1440p": 7.0, "4K": 9.5},
-        "baseline_1pct_ratio": 0.82
-    }
+        "baseline_1pct_ratio": 0.82,
+        "category": "AAA",
+        "calibration_status": "calibrated_core",
+        "preset_note": "1080p Maximum (Uncapped)",
+    },
+    "Black Myth: Wukong": {
+        "gpu_anchor_fps": 78.0,
+        "cpu_anchor_fps": 145.0,
+        "cpu_sensitivity": 0.30,
+        "vram_demand_gb": {"1080p": 8.0, "1440p": 10.5, "4K": 14.0},
+        "baseline_1pct_ratio": 0.78,
+        "category": "AAA",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p High/Very High Native (UE5)",
+    },
+    "Monster Hunter Wilds": {
+        "gpu_anchor_fps": 74.0,
+        "cpu_anchor_fps": 125.0,
+        "cpu_sensitivity": 0.48,
+        "vram_demand_gb": {"1080p": 9.0, "1440p": 11.5, "4K": 14.5},
+        "baseline_1pct_ratio": 0.74,
+        "category": "AAA",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p Ultra Native (RE Engine)",
+    },
+    "Alan Wake 2": {
+        "gpu_anchor_fps": 92.0,
+        "cpu_anchor_fps": 165.0,
+        "cpu_sensitivity": 0.28,
+        "vram_demand_gb": {"1080p": 8.5, "1440p": 11.0, "4K": 14.5},
+        "baseline_1pct_ratio": 0.80,
+        "category": "AAA",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p High Raster Native (No RT)",
+    },
+    "Kingdom Come: Deliverance II": {
+        "gpu_anchor_fps": 96.0,
+        "cpu_anchor_fps": 140.0,
+        "cpu_sensitivity": 0.45,
+        "vram_demand_gb": {"1080p": 7.5, "1440p": 9.5, "4K": 13.0},
+        "baseline_1pct_ratio": 0.78,
+        "category": "AAA",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p Ultra Native (CryEngine)",
+    },
+    "Red Dead Redemption 2": {
+        "gpu_anchor_fps": 118.0,
+        "cpu_anchor_fps": 165.0,
+        "cpu_sensitivity": 0.35,
+        "vram_demand_gb": {"1080p": 6.5, "1440p": 8.5, "4K": 11.5},
+        "baseline_1pct_ratio": 0.80,
+        "category": "AAA",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p Ultra Native (DX12)",
+    },
+    "Forza Horizon 5": {
+        "gpu_anchor_fps": 152.0,
+        "cpu_anchor_fps": 210.0,
+        "cpu_sensitivity": 0.38,
+        "vram_demand_gb": {"1080p": 7.0, "1440p": 9.0, "4K": 12.0},
+        "baseline_1pct_ratio": 0.84,
+        "category": "AAA",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p Ultra Native (No RT)",
+    },
+    "Baldur's Gate 3": {
+        "gpu_anchor_fps": 128.0,
+        "cpu_anchor_fps": 135.0,
+        "cpu_sensitivity": 0.55,
+        "vram_demand_gb": {"1080p": 6.5, "1440p": 8.5, "4K": 11.5},
+        "baseline_1pct_ratio": 0.74,
+        "category": "AAA",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p Ultra (Act 3 CPU-Heavy)",
+    },
+    "Fortnite": {
+        "gpu_anchor_fps": 260.0,
+        "cpu_anchor_fps": 310.0,
+        "cpu_sensitivity": 0.70,
+        "vram_demand_gb": {"1080p": 4.5, "1440p": 6.0, "4K": 8.5},
+        "baseline_1pct_ratio": 0.70,
+        "category": "Esports",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p DX12 High/Competitive (No Lumen)",
+    },
+    "Apex Legends": {
+        "gpu_anchor_fps": 270.0,
+        "cpu_anchor_fps": 290.0,
+        "cpu_sensitivity": 0.60,
+        "vram_demand_gb": {"1080p": 5.0, "1440p": 6.5, "4K": 8.5},
+        "baseline_1pct_ratio": 0.76,
+        "category": "Esports",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p High/Ultra Native",
+    },
+    "Dota 2": {
+        "gpu_anchor_fps": 360.0,
+        "cpu_anchor_fps": 310.0,
+        "cpu_sensitivity": 0.78,
+        "vram_demand_gb": {"1080p": 3.5, "1440p": 4.5, "4K": 6.5},
+        "baseline_1pct_ratio": 0.72,
+        "category": "Esports",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p Ultra Native (Source 2)",
+    },
+    "Call of Duty: Warzone": {
+        "gpu_anchor_fps": 155.0,
+        "cpu_anchor_fps": 195.0,
+        "cpu_sensitivity": 0.55,
+        "vram_demand_gb": {"1080p": 7.5, "1440p": 9.5, "4K": 12.5},
+        "baseline_1pct_ratio": 0.75,
+        "category": "Esports",
+        "calibration_status": "reviewer_anchored",
+        "preset_note": "1080p Extreme/High Native",
+    },
 }
 
 

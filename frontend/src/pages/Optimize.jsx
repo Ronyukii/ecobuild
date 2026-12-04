@@ -1,6 +1,7 @@
 // frontend/src/pages/Optimize.jsx
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { GAMES } from "../constants";
 import {
   extractApiErrorMessage,
   formatPricingPresentation,
@@ -9,8 +10,16 @@ import {
   toPositiveFiniteNumber,
 } from "../utils/uiStateHelpers";
 
+const EXAMPLE_PROMPTS = [
+  "12400f 4060 3.5k",
+  "r7 7800x3d 1440p wukong under 6.5k",
+  "bajet 4k valo compact itx",
+  "r5 5600 4070s 32gb ram 1tb",
+];
+
 export default function Optimize({
   setBuild,
+  setGame,
   setRes,
   backendUrl,
   initialResult = null,
@@ -91,7 +100,10 @@ export default function Optimize({
       psu: optimizedResult.psu.psu_id,
       storage: optimizedResult.storage.storage_id,
     });
-    if (setRes) setRes(resolution);
+    if (setRes) setRes(optimizedResult.resolution || resolution);
+    if (setGame && optimizedResult.target_game && GAMES.includes(optimizedResult.target_game)) {
+      setGame(optimizedResult.target_game);
+    }
   };
 
   const compat = optimizedResult
@@ -145,12 +157,27 @@ export default function Optimize({
               type="text"
               value={prompt}
               onChange={(e) => setPrompt(e.target.value)}
-              placeholder='e.g., "Build me an i5 12400f with RTX 4060 and 16GB RAM"'
+              placeholder='e.g., "12400f 4060 3.5k", "r7 7800x3d 1440p wukong under 6.5k", or "bajet 4k valo itx"'
               className="w-full bg-slate-50 border border-slate-200 text-sm font-medium rounded-xl p-3 outline-none focus:border-emerald-500 transition"
             />
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Try quick prompt:
+              </span>
+              {EXAMPLE_PROMPTS.map((ex) => (
+                <button
+                  key={ex}
+                  type="button"
+                  onClick={() => setPrompt(ex)}
+                  className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-slate-100 hover:bg-emerald-50 hover:text-emerald-700 text-slate-600 border border-slate-200 transition"
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
             <p className="text-[11px] text-slate-400">
-              Mention any specific chip, memory size, or form-factor. Compatibility and physical
-              clearance checks are evaluated across available specifications.
+              Supports casual shorthands (12400f, r5 5600, 4070s, b580), budgets (3.5k, bajet 4k),
+              resolutions (1440p, 4K), games, RAM/SSD sizes, and ITX compact preference.
             </p>
           </div>
 

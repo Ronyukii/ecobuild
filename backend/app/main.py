@@ -34,6 +34,7 @@ from .migrations import run_schema_migrations
 from . import models, schemas
 from .prompt_parser import parse_user_build_prompt
 from .real_engine import (
+    CORE_CALIBRATED_GAMES,
     GAME_PROFILES,
     REFERENCE_CPU_SCORE,
     REFERENCE_GPU_SCORE,
@@ -674,6 +675,64 @@ def simulate_build_configuration(request: SimulationRequest, db: Session = Depen
     else:
         pricing_source = "Catalog MSRP Fallback"
 
+    # Multi-resolution scaling for the active game & full 15-game capability matrix
+    resolution_scaling: Dict[str, Dict[str, Any]] = {}
+    for res_key in SUPPORTED_RESOLUTIONS:
+        if res_key == request.resolution:
+            r_perf = engine_result
+        else:
+            r_perf = calculate_heuristic_performance(
+                gpu_score=gpu_info["score"],
+                cpu_score=cpu_info["score"],
+                cpu_tdp=cpu.tdp_watts,
+                gpu_tdp=gpu.tdp_watts,
+                cooler_max_tdp=cooler.max_tdp,
+                case_airflow_coef=float(case.airflow_coef),
+                game_name=request.game_name,
+                resolution=res_key,
+                gpu_vram_gb=gpu_vram,
+                ambient_temp=request.ambient_temp,
+                ram_channels=ram_ch,
+            )
+        resolution_scaling[res_key] = {
+            "resolution": res_key,
+            "predicted_fps": r_perf["predicted_fps"],
+            "fps_1pct_low": r_perf["fps_1pct_low"],
+            "frametime_stability_pct": r_perf["frametime_stability_pct"],
+            "vram_status": r_perf["vram_status"],
+            "bottleneck_status": "CPU Bottleneck" if r_perf["bottleneck_detected"] else "Balanced Synergy",
+        }
+
+    all_games_performance: List[Dict[str, Any]] = []
+    for g_name, g_prof in GAME_PROFILES.items():
+        if g_name == request.game_name:
+            g_perf = engine_result
+        else:
+            g_perf = calculate_heuristic_performance(
+                gpu_score=gpu_info["score"],
+                cpu_score=cpu_info["score"],
+                cpu_tdp=cpu.tdp_watts,
+                gpu_tdp=gpu.tdp_watts,
+                cooler_max_tdp=cooler.max_tdp,
+                case_airflow_coef=float(case.airflow_coef),
+                game_name=g_name,
+                resolution=request.resolution,
+                gpu_vram_gb=gpu_vram,
+                ambient_temp=request.ambient_temp,
+                ram_channels=ram_ch,
+            )
+        all_games_performance.append({
+            "game": g_name,
+            "category": g_prof.get("category", "AAA"),
+            "calibration_status": g_prof.get("calibration_status", "reviewer_anchored"),
+            "preset_note": g_prof.get("preset_note"),
+            "predicted_fps": g_perf["predicted_fps"],
+            "fps_1pct_low": g_perf["fps_1pct_low"],
+            "frametime_stability_pct": g_perf["frametime_stability_pct"],
+            "vram_status": g_perf["vram_status"],
+            "bottleneck_status": "CPU Bottleneck" if g_perf["bottleneck_detected"] else "Balanced Synergy",
+        })
+
     return {
         "total_price_rm": round(total_price_rm, 2),
         "predicted_fps": engine_result["predicted_fps"],
@@ -693,7 +752,9 @@ def simulate_build_configuration(request: SimulationRequest, db: Session = Depen
         "pricing_source": pricing_source,
         "live_priced_components": live_count,
         "telemetry": engine_result["telemetry"],
-        "algorithmic_telemetry": engine_result.get("telemetry")
+        "algorithmic_telemetry": engine_result.get("telemetry"),
+        "resolution_scaling": resolution_scaling,
+        "all_games_performance": all_games_performance,
     }
 
 @app.post("/optimize", response_model=schemas.OptimizeResponse)
@@ -768,11 +829,18 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         request.prompt or "", cpus, gpus,
         gpu_models=gpu_model_map, cpu_models=cpu_model_map
     )
+    if parsed.get("extracted_resolution") in SUPPORTED_RESOLUTIONS:
+        active_resolution = parsed["extracted_resolution"]
+    active_game = request.game_name or (
+        parsed.get("extracted_game") if parsed.get("extracted_game") in GAME_PROFILES else None
+    )
+
     active_budget = request.budget if request.budget is not None else parsed["extracted_budget"]
     pinned_cpu = parsed["pinned_cpu"]
     pinned_gpu = parsed["pinned_gpu"]
     pinned_gpus = parsed.get("pinned_gpus") or ([pinned_gpu] if pinned_gpu else [])
     ram_pref = parsed["ram_capacity_gb"]
+    storage_pref = parsed.get("storage_capacity_gb")
     ff_pref = parsed["form_factor_pref"]
 
     if not active_budget:
@@ -784,8 +852,29 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         )
         active_budget = round(base_cpu + base_gpu + 1600.0, 2)
 
-    eval_cpus_orm = [pinned_cpu] if pinned_cpu else cpus
-    eval_gpus_orm = pinned_gpus if pinned_gpus else gpus
+    if pinned_cpu:
+        eval_cpus_orm = [pinned_cpu]
+    elif parsed.get("brand_cpu"):
+        b_cpu = parsed["brand_cpu"]
+        filtered_cpus = [
+            c for c in cpus
+            if b_cpu in str((cpu_model_map.get(c.model_id).brand if c.model_id in cpu_model_map else c.brand) or c.name).lower()
+        ]
+        eval_cpus_orm = filtered_cpus or cpus
+    else:
+        eval_cpus_orm = cpus
+
+    if pinned_gpus:
+        eval_gpus_orm = pinned_gpus
+    elif parsed.get("brand_gpu"):
+        b_gpu = parsed["brand_gpu"]
+        filtered_gpus = [
+            g for g in gpus
+            if b_gpu in str((gpu_model_map.get(g.model_id).brand if g.model_id in gpu_model_map else g.brand) or g.name).lower()
+        ]
+        eval_gpus_orm = filtered_gpus or gpus
+    else:
+        eval_gpus_orm = gpus
 
     # 3. Extract plain Python attributes once (avoids ORM mutation and loop overhead)
     cpus_rec = sorted(
@@ -828,7 +917,11 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
 
     sorted_storages = sorted(
         storages,
-        key=lambda s: (effective_prices[("storage", s.storage_id)], s.storage_id),
+        key=lambda s: (
+            0 if (not storage_pref or (getattr(s, "capacity_gb", 0) or 0) >= storage_pref) else 1,
+            effective_prices[("storage", s.storage_id)],
+            s.storage_id,
+        ),
     )
     nvme_storages = [s for s in sorted_storages if getattr(s, "type", None) == "NVMe_M2"]
     non_nvme_storages = [
@@ -1040,7 +1133,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
     best_rank = (-1.0, -1, float('-inf'))
 
     all_catalog_games = list(GAME_PROFILES.keys())
-    objective_games = [request.game_name] if request.game_name else all_catalog_games
+    objective_games = [active_game] if active_game else list(CORE_CALIBRATED_GAMES)
     perf_cache = {}
     composite_cache = {}
 
@@ -1457,7 +1550,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                 best_winner_metrics["catalog_game_fps"][g_name] = res["predicted_fps"]
                 best_winner_results[g_name] = res
 
-    primary_game = request.game_name or "Cyberpunk 2077"
+    primary_game = active_game or "Cyberpunk 2077"
     primary_res = best_winner_results.get(primary_game) or next(iter(best_winner_results.values()))
 
     # Honest serialized component payloads and standardized pricing metadata (zero ORM mutation)
@@ -1652,7 +1745,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
         "total_price_rm": best_winner_metrics["total_price_rm"],
         "composite_gaming_score": best_winner_metrics["composite_gaming_score"],
         "catalog_game_fps": best_winner_metrics["catalog_game_fps"],
-        "target_game": request.game_name,
+        "target_game": active_game,
         "resolution": active_resolution,
         "predicted_fps": best_winner_metrics["catalog_game_fps"].get(
             primary_game, primary_res["predicted_fps"]
@@ -1673,7 +1766,7 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
                 else ("Prompt Intent" if request.prompt else "Budget-Driven Branch-and-Bound")
             ),
             "active_budget_ceiling_rm": active_budget,
-            "target_game": request.game_name,
+            "target_game": active_game,
             "resolution": active_resolution,
             "natural_language_audit": {
                 "raw_prompt": request.prompt,
@@ -1691,9 +1784,9 @@ def optimize_build_configuration(request: OptimizeRequest, db: Session = Depends
             },
             "optimization_criteria": {
                 "objective": (
-                    f"Maximize {request.game_name} FPS Index"
-                    if request.game_name
-                    else "Maximize Multi-Game Geometric Mean Performance Index"
+                    f"Maximize {active_game} FPS Index"
+                    if active_game
+                    else "Maximize Geometric Mean Composite FPS Index (4 Calibrated Core Benchmarks)"
                 ),
                 "evaluated_catalog_titles": objective_games,
                 "composite_score_achieved": best_winner_metrics["composite_gaming_score"],

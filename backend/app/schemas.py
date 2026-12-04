@@ -250,6 +250,8 @@ class SimulationResponse(BaseModel):
     live_priced_components: int
     telemetry: Dict[str, Any]
     algorithmic_telemetry: Optional[Dict[str, Any]] = None
+    resolution_scaling: Optional[Dict[str, Dict[str, Any]]] = None
+    all_games_performance: Optional[List[Dict[str, Any]]] = None
 
 
 class OptimizerNaturalLanguageAudit(BaseModel):

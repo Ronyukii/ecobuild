@@ -34,7 +34,7 @@ export default function AnnouncementBar({ apiStatus = API_STATUS.CHECKING }) {
           </span>
         </div>
 
-        <div className="flex items-center gap-3 text-slate-400 text-[10px]">
+        <div className="hidden sm:flex items-center gap-3 text-slate-400 text-[10px]">
           <span>🔄 <strong>Scheduled Price Refresh:</strong> 02:00 MYT (when available; MSRP fallback otherwise)</span>
         </div>
       </div>

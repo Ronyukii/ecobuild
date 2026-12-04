@@ -52,6 +52,7 @@ from app.main import (
 )
 from app.prompt_parser import parse_user_build_prompt
 from app.real_engine import (
+    GAME_PROFILES,
     UnsupportedResolutionError,
     calculate_heuristic_performance,
     check_physical_clearances,
@@ -376,7 +377,7 @@ class TestOptimizerCorrectnessAndPerformance:
         assert res["target_game"] == "Valorant"
         assert res["ram"].channels >= 2
         assert "dual-channel" in res["optimizer_telemetry"]["selection_rationales"]["memory"].lower()
-        assert len(res["catalog_game_fps"]) == 4
+        assert len(res["catalog_game_fps"]) == len(GAME_PROFILES)
 
         with pytest.raises(HTTPException) as exc_game:
             optimize_build_configuration(OptimizeRequest(budget=4000, game_name="Invalid Game"), db=db)
@@ -393,7 +394,7 @@ class TestOptimizerCorrectnessAndPerformance:
         assert res["ram"].ram_id == "ddr5_16gb_crucial"
         assert res["ram"].channels == 1
         assert res["total_price_rm"] == 7929.0
-        assert res["composite_gaming_score"] == 88.76
+        assert res["composite_gaming_score"] == 87.65
 
         # Confirm cheapest dual-channel DDR5 kit pushes this exact build over RM 8,000
         cheapest_dual_ddr5 = min(
@@ -441,10 +442,10 @@ class TestOptimizerCorrectnessAndPerformance:
         event.listen(mem_engine, "before_cursor_execute", count_queries)
         try:
             expected = [
-                (2500, "1080p", 52.61, 2495.0, "ryzen_5600X", "arc_a750_le", "ddr4_16gb"),
+                (2500, "1080p", 54.42, 2495.0, "ryzen_5600X", "arc_a750_le", "ddr4_16gb"),
                 (3500, "1080p", 64.23, 3339.0, "i5_13500", "arc_b580_limited", "ddr4_16gb"),
                 (5000, "1080p", 76.02, 4774.0, "i5_14600KF", "rx_7700_xt_pure", "ddr4_16gb"),
-                (8000, "1440p", 88.76, 7929.0, "ryzen_7900X3D", "rtx_5070_ti_tuf", "ddr5_16gb_crucial"),
+                (8000, "1440p", 87.65, 7929.0, "ryzen_7900X3D", "rtx_5070_ti_tuf", "ddr5_16gb_crucial"),
             ]
             for budget, resolution, exp_score, exp_price, exp_cpu, exp_gpu, exp_ram in expected:
                 qcount = 0
